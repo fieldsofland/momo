@@ -58,6 +58,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     private var runLoopSource: CFRunLoopSource?
     private var suppressSystemGestures = false
     private var cursorLocked = false
+    private var cursorHidden = false
     private var lockedCursorLocation: CGPoint? = nil
     private var hudWindowFrame: CGRect = .zero
 
@@ -107,10 +108,12 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         suppressSystemGestures = enabled
         if enabled && !cursorLocked {
             cursorLocked = true
+            cursorHidden = true
             lockedCursorLocation = CGEvent(source: nil)?.location
             shouldLockNow = true
         } else if !enabled && cursorLocked {
             cursorLocked = false
+            cursorHidden = false
             restorePos = lockedCursorLocation
             lockedCursorLocation = nil
             shouldUnlockNow = true
@@ -119,19 +122,29 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
 
         if shouldLockNow {
             CGAssociateMouseAndMouseCursorPosition(boolean_t(0))
+            CGDisplayHideCursor(CGMainDisplayID())
+            DispatchQueue.main.async {
+                NSCursor.hide()
+            }
         } else if shouldUnlockNow {
             if let pos = restorePos {
                 CGWarpMouseCursorPosition(pos)
             }
             CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+            CGDisplayShowCursor(CGMainDisplayID())
+            DispatchQueue.main.async {
+                NSCursor.unhide()
+            }
         }
     }
 
     private func releasePointerLockImmediately() {
         lock.lock()
         let wasLocked = cursorLocked
+        let wasHidden = cursorHidden
         let restorePos = lockedCursorLocation
         cursorLocked = false
+        cursorHidden = false
         lockedCursorLocation = nil
         lock.unlock()
 
@@ -140,6 +153,12 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 CGWarpMouseCursorPosition(pos)
             }
             CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+        }
+        if wasHidden {
+            CGDisplayShowCursor(CGMainDisplayID())
+            DispatchQueue.main.async {
+                NSCursor.unhide()
+            }
         }
     }
 

@@ -1,0 +1,1161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Momo Motion Review</title>
+<style>
+  :root {
+    /* Space Black finish from MacBookFinish.swift */
+    --deck: #18191c;
+    --panel: #202225;
+    --pad-top: #1b1c1e;
+    --pad-bottom: #151618;
+    --ink: rgba(255, 255, 255, 0.92);
+    --ink-2: rgba(255, 255, 255, 0.58);
+    --fill: rgba(255, 255, 255, 0.08);
+    --line: rgba(255, 255, 255, 0.13);
+    --accent: #ffd499;
+    --before: #5cb8fa;
+    --after: #ffd499;
+    --saved: #d194f5;
+    --truth: #57d9a3;
+    --better: #57d9a3;
+    --worse: #f57557;
+    /* Curve constants from MomoState.swift */
+    --ease-reveal: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-morph: cubic-bezier(0.28, 0.08, 0.24, 1);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--deck);
+    color: var(--ink);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 18px; margin: 0 0 12px; }
+  h3 { font-size: 14px; margin: 0; }
+  p { margin: 0 0 8px; }
+  section { margin-top: 28px; }
+  .muted { color: var(--ink-2); }
+  .banner {
+    margin-top: 14px; padding: 10px 14px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--panel);
+  }
+  .banner.same { border-color: rgba(255, 212, 153, 0.55); }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip {
+    display: inline-block; padding: 2px 9px; border-radius: 999px;
+    background: var(--fill); font-size: 12px; white-space: nowrap;
+  }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--ink-2); font-weight: 600; white-space: nowrap; }
+  #metricTable td:first-child { min-width: 230px; }
+  td.num { white-space: nowrap; }
+  #metricTable td.num { white-space: normal; }
+  .better { color: var(--better); }
+  .worse { color: var(--worse); }
+  ul.plain { margin: 0; padding-left: 18px; }
+  ul.plain li { margin: 3px 0; }
+  button, select {
+    font: inherit; color: var(--ink); background: var(--fill);
+    border: 1px solid var(--line); border-radius: 8px; padding: 5px 11px; cursor: pointer;
+    transition: background-color 200ms var(--ease-morph);
+  }
+  button:hover, select:hover { background: rgba(255, 255, 255, 0.14); }
+  button[aria-pressed="true"] { border-color: var(--accent); }
+  button:focus-visible, select:focus-visible, input:focus-visible, tr:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  option { background: var(--panel); }
+  label.check { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  input[type="checkbox"] { accent-color: var(--accent); }
+  input[type="range"] { accent-color: var(--accent); width: 100%; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .transport {
+    position: sticky; top: 0; z-index: 5; background: rgba(32, 34, 37, 0.97);
+    margin-bottom: 12px;
+  }
+  .scrub { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+  .clock { min-width: 128px; text-align: right; font-variant-numeric: tabular-nums; }
+  .stages { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .stage canvas { display: block; width: 100%; border-radius: 10px; margin-top: 8px; }
+  .stage h3 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .fade { transition: opacity 240ms var(--ease-reveal); }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 6px 0 2px; font-size: 12px; }
+  .key { display: inline-flex; gap: 6px; align-items: center; }
+  .key i { display: inline-block; width: 18px; border-top: 2px solid; }
+  .key i.dashed { border-top-style: dashed; }
+  .plot canvas { display: block; width: 100%; height: 150px; touch-action: none; cursor: ew-resize; }
+  .plots { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 12px; }
+  #captureTable tbody tr { cursor: pointer; transition: background-color 200ms var(--ease-morph); }
+  #captureTable tbody tr:hover { background: var(--fill); }
+  #captureTable tbody tr[aria-selected="true"] { background: rgba(255, 212, 153, 0.12); }
+  code { font: 12px ui-monospace, "SF Mono", Menlo, monospace; }
+  pre { margin: 6px 0 0; padding: 10px 12px; background: var(--pad-bottom); border-radius: 8px; overflow-x: auto; }
+  @media (max-width: 760px) {
+    .stages { grid-template-columns: 1fr; }
+    /* Narrow screens: the metric name takes its own line, so every build column stays on screen. */
+    #metricTable, #metricTable thead, #metricTable tbody { display: block; }
+    #metricTable { font-size: 13px; }
+    #metricTable tr { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+    #metricTable th, #metricTable td { padding: 6px; white-space: normal; overflow-wrap: break-word; border-bottom: 0; }
+    #metricTable th:first-child { display: none; }
+    #metricTable td:first-child { grid-column: 1 / -1; min-width: 0; padding-bottom: 0; color: var(--ink-2); }
+    .transport { position: static; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Momo Motion Review</h1>
+    <p class="muted">Two builds of the Swift motion analyzer, run on the same touches and scored against the same reference.</p>
+    <div class="banner" id="banner"></div>
+    <div class="meta" id="meta"></div>
+  </header>
+
+  <section>
+    <h2>Summary</h2>
+    <div class="panel scroll"><table id="summaryTable"></table></div>
+    <div class="panel" style="margin-top: 12px">
+      <h3 style="margin-bottom: 8px">What Stands Out In The After Build</h3>
+      <ul class="plain" id="findings"></ul>
+    </div>
+  </section>
+
+  <section id="playback">
+    <h2>Playback</h2>
+    <div class="panel transport">
+      <div class="row">
+        <button id="prev" type="button" aria-label="Previous capture">Previous</button>
+        <select id="pick" aria-label="Capture"></select>
+        <button id="next" type="button" aria-label="Next capture">Next</button>
+        <button id="play" type="button">Pause</button>
+        <select id="speed" aria-label="Playback speed">
+          <option value="0.1">0.1x Speed</option>
+          <option value="0.25">0.25x Speed</option>
+          <option value="0.5" selected>0.5x Speed</option>
+          <option value="1">1x Speed</option>
+        </select>
+        <label class="check"><input type="checkbox" id="loop" checked> Loop</label>
+      </div>
+      <div class="scrub">
+        <input type="range" id="scrub" min="0" step="1" value="0" aria-label="Time in milliseconds">
+        <span class="clock" id="clock"></span>
+      </div>
+    </div>
+
+    <div class="fade" id="detail">
+      <div class="panel" style="margin-bottom: 12px">
+        <h3 id="captureTitle"></h3>
+        <p class="muted" id="captureIntent" style="margin: 4px 0 0"></p>
+        <p class="muted" id="captureInput" style="margin: 0"></p>
+        <ul class="plain" id="captureFlags" style="margin-top: 6px"></ul>
+      </div>
+
+      <div class="stages">
+        <div class="panel stage">
+          <h3><span class="dot" style="background: var(--before)"></span>Before <span class="row" id="chips-before"></span></h3>
+          <canvas id="pad-before" role="img" aria-label="Before playback on the trackpad"></canvas>
+          <canvas id="spec-before" role="img" aria-label="Before HUD specimen"></canvas>
+        </div>
+        <div class="panel stage">
+          <h3><span class="dot" style="background: var(--after)"></span>After <span class="row" id="chips-after"></span></h3>
+          <canvas id="pad-after" role="img" aria-label="After playback on the trackpad"></canvas>
+          <canvas id="spec-after" role="img" aria-label="After HUD specimen"></canvas>
+        </div>
+      </div>
+      <p class="muted" style="margin-top: 8px">On each pad the hollow ring is the input finger and the filled dot is the fitted playback. The card below is what the HUD plays for that kind.</p>
+
+      <div class="panel" style="margin-top: 12px">
+        <div class="row">
+          <h3>Plots And Metrics</h3>
+          <select id="channel" aria-label="Finger or path to plot and score"></select>
+        </div>
+        <p class="muted" id="channelNote" style="margin: 6px 0 0"></p>
+        <div class="legend" id="legend"></div>
+        <div class="plots" id="plots"></div>
+      </div>
+
+      <div class="panel scroll" style="margin-top: 12px"><table id="metricTable"></table></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>All Captures</h2>
+    <div class="row" id="filters" style="margin-bottom: 8px"></div>
+    <p class="muted">Cells with two values read Before / After. Select a row to play it.</p>
+    <div class="panel scroll"><table id="captureTable"></table></div>
+  </section>
+
+  <section>
+    <h2>How To Read The Numbers</h2>
+    <div class="panel">
+      <ul class="plain">
+        <li>Position error compares input and playback at the same instant, over the union of the windows that each build kept. Distances are a percent of the pad's normalized axes. The pad is wider than it is tall, so 1% across is a longer physical distance than 1% down.</li>
+        <li>Lower error is not always better. The fitters remove tremor and lift-off spikes on purpose, and that raises error against raw touches. Synthetic inputs also score against noise-free truth, which avoids this.</li>
+        <li>2D R² uses x and y together. It can be high on a long stroke even when a corner or a pause is wrong, so check max error and the plots.</li>
+        <li>Path and velocity errors describe the fitted 2D path. For an easing, the card and export use the Bézier instead. Easing RMSE compares the rounded CSS curve with progress along the raw stroke over each build’s active window. Easing Peak divides the curve’s peak speed by the finger’s peak speed over 32 ms. A ratio of 1 means the speeds match.</li>
+        <li>1D R² scores only the easing, spring or bounce curve against that build's own one-axis projection. It says nothing about the 2D path. Each build projects its own input, so compare it across builds with care.</li>
+        <li>Velocity RMSE is the difference between velocity vectors in pad widths per second, using a central difference over about 16 ms each side.</li>
+        <li>Cards follow the HUD rules that match each build's MomoCore. They are copied in <code>driver.swift</code>, and the banner says when the app's playback functions no longer match the copies.</li>
+        <li>Newer builds fit no single path for multi-finger captures, so their path columns read n/a. Finger Tracks columns score each finger's samples against its raw touches on the input clock.</li>
+        <li>Card Progress compares what the stacked cards show with each finger's travel along its own net direction, on the HUD's replay clock. A clock that stops early or runs fast shows up here.</li>
+        <li>Replay Start is where each build's replay begins on the input clock. Trimmed Lead is the analyzer's own field, and newer multi-finger fits measure it from the first frame.</li>
+        <li>Crossed handles include overlapping time controls (x1 &gt; x2) on easing curves and intersecting control arms on paths. Strong eases can overlap while time still advances smoothly. Counts include secondary fits and individual finger tracks.</li>
+        <li>A 1D R² below 0 means the played curve is further from its projection than a flat line would be.</li>
+        <li>Both builds are drawn with y = 0 at the top of the pad, as the HUD has since 013843e. The c15ac24 canvas drew it upside down.</li>
+        <li>Saved HUD takes hold no frames. Single-finger takes are rebuilt from 64 raw points. Multi-finger takes are rebuilt from the saved fitted tracks, which are already smoothed, and finger rest before and after each active window is lost. Compare the Saved and Before columns to see what the rebuild changes.</li>
+        <li>For takes, primary path error is always measured against the saved raw points. Finger track numbers measure distance from the saved fitted track, so the Saved column is left blank there.</li>
+        <li>Pinch and rotation are scored on what the card plays, on the HUD's replay clock, against the raw angle, midpoint travel and Momo's own separation-to-scale mapping. The c15ac24 card plays only rotation or only scale, caps scale at 1.85 and never translates.</li>
+      </ul>
+      <p style="margin-top: 10px">Regenerate from a checkout that contains the changes under review.</p>
+      <pre><code>python3 Tools/MotionReview/run.py
+python3 Tools/MotionReview/run.py --after-src /path/to/Sources/MomoCore
+python3 Tools/MotionReview/run.py --json-out momo-algo-review.json</code></pre>
+    </div>
+  </section>
+</main>
+
+<script type="application/json" id="data">__REVIEW_DATA__</script>
+<script>
+(function () {
+  "use strict";
+  var DATA = JSON.parse(document.getElementById("data").textContent);
+  var META = DATA.meta;
+  var CAPTURES = DATA.captures;
+  var BUILDS = ["before", "after"];
+  var NAMES = { before: "Before", after: "After", saved: "Saved" };
+  var GROUPS = [["dataset", "Dataset"], ["take", "Takes"], ["synthetic", "Synthetic"]];
+  var KINDS_1D = ["easing", "spring", "bounce"];
+  var KINDS_TRANSFORM = ["rotation", "scale", "transform"];
+  var KIND_NAMES = {
+    easing: "Easing", spring: "Spring", bounce: "Bounce", path: "Position Path", scale: "Scale",
+    rotation: "Rotation", transform: "Pinch And Rotate", multi: "Multi-Object"
+  };
+  var COLOR = {
+    ref: "rgba(255,255,255,0.55)", before: "#5cb8fa", after: "#ffd499", saved: "#d194f5",
+    truth: "#57d9a3"
+  };
+  var MODEL_NAMES = { bezier: "Bezier", spring: "Spring", bounce: "Bounce", keyframes: "Keyframes", raw: "Raw" };
+  var FINGERS = ["#f57557", "#5cb8fa", "#57d9a3", "#f5c252", "#d194f5"];
+  var PAD_ASPECT = 1.55;
+  var HOLD_MS = 550;
+  var RULES = {
+    v1: "c15ac24 playback rules",
+    v2: "timed path playback rules",
+    v3: "settling spring playback rules",
+    v4: "timed paths, spring settling and shared contact clocks",
+    v5: "timed paths, spring settling, shared contact clocks and calibrated geometry when available",
+    v6: "timed paths, spring settling and staggered cards that use the recorded pad proportions when available"
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var state = {
+    index: 0, t: 0, end: 1, playing: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    speed: 0.5, loop: true, channel: 0, filter: "all", last: null, held: 0
+  };
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (k === "text") node.textContent = attrs[k];
+      else if (k === "class") node.className = attrs[k];
+      else node.setAttribute(k, attrs[k]);
+    });
+    (children || []).forEach(function (c) { node.appendChild(c); });
+    return node;
+  }
+  function has(v) { return v !== null && v !== undefined; }
+  function fmt(v, digits) { return has(v) ? Number(v).toFixed(digits) : "n/a"; }
+  function title(kind) { return KIND_NAMES[kind] || kind || "Failed"; }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+  // Index of the last time at or before t.
+  function seek(times, t) {
+    var lo = 0, hi = times.length - 1;
+    while (hi - lo > 1) {
+      var mid = (lo + hi) >> 1;
+      if (times[mid] <= t) lo = mid; else hi = mid;
+    }
+    return lo;
+  }
+  function sampleAt(times, values, t) {
+    if (t <= times[0]) return values[0];
+    var last = times.length - 1;
+    if (t >= times[last]) return values[last];
+    var i = seek(times, t), f = (t - times[i]) / Math.max(1e-9, times[i + 1] - times[i]);
+    var a = values[i], b = values[i + 1];
+    if (typeof a === "number") return a + (b - a) * f;
+    return a.map(function (v, k) { return v + (b[k] - v) * f; });
+  }
+  function unitSample(values, u) {
+    var x = clamp(u, 0, 1) * (values.length - 1), i = Math.floor(x), j = Math.min(values.length - 1, i + 1);
+    return values[i] + (values[j] - values[i]) * (x - i);
+  }
+
+  function setupCanvas(canvas, width, height) {
+    var ratio = window.devicePixelRatio || 1;
+    var w = Math.round(width * ratio), h = Math.round(height * ratio);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    var ctx = canvas.getContext("2d");
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    return ctx;
+  }
+  function glass(ctx, w, h) {
+    var g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, "#1b1c1e");
+    g.addColorStop(1, "#141517");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+  function padPoint(p, w, h) {
+    var pad = 16;
+    return [pad + p[0] * (w - 2 * pad), pad + p[1] * (h - 2 * pad)];
+  }
+  function stroke(ctx, pts, color, width, alpha, dash) {
+    if (pts.length < 2) return;
+    ctx.save();
+    ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.setLineDash(dash || []);
+    ctx.beginPath();
+    pts.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+    ctx.stroke();
+    ctx.restore();
+  }
+  function circle(ctx, p, r, color, filled, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+    ctx.beginPath();
+    ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
+    if (filled) { ctx.fillStyle = color; ctx.fill(); }
+    else { ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.stroke(); }
+    ctx.restore();
+  }
+
+  function capture() { return CAPTURES[state.index]; }
+  function fingerChannels(c) { return c.channels.filter(function (ch) { return ch.key.charAt(0) === "f"; }); }
+  function primaryChannel(c, build) {
+    // A build that chose another primary finger keeps its path in a channel of its own.
+    return c.channels.find(function (ch) {
+      return (ch.key === "primary" || ch.key === "primary-" + build) && ch.play[build];
+    });
+  }
+  function drawnChannels(c, build) {
+    var kind = c.builds[build].kind, path = primaryChannel(c, build);
+    var tracks = fingerChannels(c).filter(function (ch) { return ch.play[build]; });
+    if (tracks.length && (!path || kind === "multi" || KINDS_TRANSFORM.indexOf(kind) >= 0)) return tracks;
+    return path ? [path] : [];
+  }
+
+  function drawPad(c, build) {
+    var canvas = $("pad-" + build);
+    var w = canvas.clientWidth, h = 32 + (w - 32) / (c.padAspectRatio || PAD_ASPECT);
+    canvas.style.height = h + "px";
+    var ctx = setupCanvas(canvas, w, h);
+    glass(ctx, w, h);
+    var i;
+    ctx.strokeStyle = "rgba(255,255,255,0.055)";
+    ctx.lineWidth = 1;
+    for (i = 1; i < 4; i++) {
+      ctx.beginPath(); ctx.moveTo(w * i / 4, 0); ctx.lineTo(w * i / 4, h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, h * i / 4); ctx.lineTo(w, h * i / 4); ctx.stroke();
+    }
+    if (!c.builds[build]) {
+      ctx.fillStyle = "rgba(255,255,255,0.7)";
+      ctx.fillText("This build returned no result for the capture.", 16, 28);
+      return;
+    }
+
+    c.input.forEach(function (track, n) {
+      var color = c.input.length > 1 ? FINGERS[n % FINGERS.length] : "#ffffff";
+      var pts = track.points.map(function (p) { return padPoint([p[1], p[2]], w, h); });
+      stroke(ctx, pts, color, 1.25, 0.28);
+      var first = track.points[0][0], last = track.points[track.points.length - 1][0];
+      if (state.t >= first && state.t <= last) {
+        var times = track.points.map(function (p) { return p[0]; });
+        var xy = track.points.map(function (p) { return [p[1], p[2]]; });
+        circle(ctx, padPoint(sampleAt(times, xy, state.t), w, h), 8, color, false, 0.85);
+      }
+    });
+    c.channels.forEach(function (ch) {
+      if (ch.truth) stroke(ctx, ch.truth.map(function (p) { return padPoint(p, w, h); }), COLOR.truth, 1, 0.6, [3, 4]);
+    });
+
+    var channels = drawnChannels(c, build);
+    channels.forEach(function (ch) {
+      var color = COLOR[build];
+      if (channels.length > 1) {
+        var n = c.input.findIndex(function (track) { return track.finger === ch.finger; });
+        color = FINGERS[n % FINGERS.length];
+      }
+      var pts = ch.play[build].map(function (p) { return padPoint(p, w, h); });
+      stroke(ctx, pts, color, 2, 0.75);
+      var live = state.t >= ch.times[0] - 1 && state.t <= ch.times[ch.times.length - 1] + 1;
+      circle(ctx, padPoint(sampleAt(ch.times, ch.play[build], state.t), w, h), 5, color, true, live ? 1 : 0.4);
+    });
+  }
+
+  function card(ctx, x, y, w, h, radius, squash) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(squash ? squash[0] : 1, squash ? squash[1] : 1);
+    ctx.shadowColor = "rgba(0,0,0,0.35)";
+    ctx.shadowBlur = 9;
+    ctx.shadowOffsetY = 4;
+    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -h / 2, w, h, radius);
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+  // Rows are [progress, value, ...] at even steps of progress.
+  function atProgress(rows, u) {
+    var x = clamp(u, 0, 1) * (rows.length - 1), i = Math.floor(x), j = Math.min(rows.length - 1, i + 1);
+    return rows[i].map(function (v, k) { return v + (rows[j][k] - v) * (x - i); });
+  }
+  // Scale, then rotation, about the fit's anchor on the card, then travel, as the HUD stacks them.
+  function transformCard(ctx, cx, cy, kind, tf, row, aspect) {
+    var scaleOnly = kind === "scale", w = scaleOnly ? 68 : 56, h = scaleOnly ? 44 : 56;
+    var ax = (tf.anchorX - 0.5) * w, ay = (tf.anchorY - 0.5) * h;
+    ctx.save();
+    ctx.translate(cx + row[3] * (aspect ? aspect * h : w) + ax, cy - 4 + row[4] * (scaleOnly ? 44 : 56) + ay);
+    ctx.rotate(row[1] * Math.PI / 180);
+    ctx.scale(row[2], row[2]);
+    card(ctx, -ax, -ay, w, h, scaleOnly ? 10 : 11);
+    if (!scaleOnly) {
+      ctx.fillStyle = "#ffd499";
+      ctx.beginPath();
+      ctx.arc(-ax, -ay - 18, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawSpecimen(c, build) {
+    var canvas = $("spec-" + build);
+    var w = canvas.clientWidth, h = 150;
+    canvas.style.height = h + "px";
+    var ctx = setupCanvas(canvas, w, h);
+    glass(ctx, w, h);
+    var b = c.builds[build], play = c.playback[build];
+    if (!b || !play) return;
+    var cx = w / 2, cy = h / 2;
+    var u = clamp((state.t - b.onsetMs) / Math.max(1, play.cardMs / play.timeScale), 0, 1);
+
+    if (b.kind === "path") {
+      if (!play.path) return;
+      var p = atProgress(play.path, u);
+      ctx.save();
+      var ph = play.padAspectRatio ? Math.min(h - 52, (w - 80) / play.padAspectRatio) : h - 52;
+      var pw = play.padAspectRatio ? ph * play.padAspectRatio : w - 80;
+      ctx.translate(cx + (p[1] - 0.5) * pw, cy + (p[2] - 0.5) * ph);
+      ctx.rotate(p[3] * Math.PI / 180);
+      card(ctx, 0, 0, 68, 44, 10);
+      ctx.restore();
+    } else if (b.kind === "easing") {
+      var travel = w * 0.44;
+      card(ctx, cx - travel / 2 + unitSample(play.values, u) * travel, cy - 4, 68, 44, 10);
+    } else if (b.kind === "spring") {
+      var value = unitSample(play.values, u);
+      if (play.settle) {
+        // The HUD spring keeps moving past finger lift, rests 550 ms, then starts again.
+        var elapsed = Math.max(0, state.t - b.onsetMs) * play.timeScale;
+        var phase = elapsed % (play.settle.durationMs + 550);
+        value = phase >= play.settle.durationMs ? 1 : unitSample(play.settle.values, phase / play.settle.durationMs);
+      }
+      card(ctx, cx, cy + (1 - value) * 48 - 4, 108, 64, 12);
+    } else if (b.kind === "bounce") {
+      var v = unitSample(play.values, u);
+      if (play.floorBounce) {
+        var near = clamp((v - 0.94) / 0.06, 0, 1);
+        ctx.fillStyle = "rgba(255,255,255,0.16)";
+        ctx.fillRect(cx - 48, cy + 34 + 21, 96, 2);
+        card(ctx, cx, cy + 34 - (1 - clamp(v, -0.15, 1.05)) * 78, 68, 44, 10, [1 + near * 0.12, 1 - near * 0.1]);
+      } else {
+        var lo = play.cardRange[0], hi = play.cardRange[1];
+        card(ctx, cx, cy + 42 - ((v - lo) / (hi - lo)) * 84, 108, 64, 12);
+      }
+    } else if (KINDS_TRANSFORM.indexOf(b.kind) >= 0 && play.transform) {
+      transformCard(ctx, cx, cy, b.kind, play.transform, atProgress(play.transform.frames, u), play.padAspectRatio);
+    } else if (b.kind === "multi") {
+      // The stacked cards share one clock that spans the whole replay.
+      var origin = play.stackOriginMs;
+      var now = clamp((state.t - origin) / Math.max(1, play.cardMs / play.timeScale), 0, 1) * play.stackMs;
+      play.tracks.slice(0, 4).forEach(function (track, n) {
+        var local = clamp((now - track.onsetMs) / Math.max(1, track.durationMs), 0, 1);
+        var x = cx + (unitSample(track.specimen, local) - 0.5) * 64;
+        var top = cy - Math.min(4, play.tracks.length) * 13 + n * 26 + 13;
+        var finger = c.input.findIndex(function (item) { return item.finger === track.finger; });
+        card(ctx, x, top, 124, 20, 6);
+        ctx.fillStyle = FINGERS[Math.max(0, finger) % FINGERS.length];
+        ctx.beginPath();
+        ctx.arc(x - 50, top, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.35)";
+        ctx.fillRect(x - 40, top - 2.5, 72, 5);
+      });
+      if (b.stackCutoff && (state.t - origin) * play.timeScale > play.stackMs) {
+        ctx.fillStyle = "#f57557";
+        ctx.font = "12px -apple-system, system-ui, sans-serif";
+        ctx.fillText("HUD Loop Ends Here", 10, h - 10);
+      }
+    }
+  }
+
+  // Plots. Each series is {times, values, color, width, dash}.
+  function plotSpecs(c) {
+    var ch = c.channels[state.channel];
+    function series(valuesFor) {
+      var out = [];
+      if (ch.truth) out.push({ times: ch.times, values: valuesFor("truth"), color: COLOR.truth, width: 1.2, dash: [3, 4] });
+      out.push({ times: ch.times, values: valuesFor("ref"), color: COLOR.ref, width: 1.4 });
+      if (ch.play.saved) out.push({ times: ch.times, values: valuesFor("saved"), color: COLOR.saved, width: 1.4, dash: [2, 3] });
+      if (ch.play.before) out.push({ times: ch.times, values: valuesFor("before"), color: COLOR.before, width: 3 });
+      if (ch.play.after) out.push({ times: ch.times, values: valuesFor("after"), color: COLOR.after, width: 1.6, dash: [7, 4] });
+      return out;
+    }
+    function axis(k) {
+      return series(function (name) {
+        var pts = name === "ref" ? ch.ref : name === "truth" ? ch.truth : ch.play[name];
+        return pts.map(function (p) { return p[k] * 100; });
+      });
+    }
+    var specs = [
+      { label: "X Position (% Of Pad)", minSpan: 8, series: axis(0) },
+      { label: "Y Position (% Of Pad)", minSpan: 8, series: axis(1), invert: true },
+      { label: "Speed (Pad Widths Per Second)", floor: 0, series: series(function (name) { return ch.speed[name]; }) }
+    ];
+
+    var oneD = BUILDS.filter(function (b) { return c.builds[b] && KINDS_1D.indexOf(c.builds[b].kind) >= 0; });
+    if (oneD.length) {
+      var list = [];
+      oneD.forEach(function (name) {
+        var b = c.builds[name], play = c.playback[name];
+        function times(n) {
+          var out = [];
+          for (var i = 0; i < n; i++) out.push(b.onsetMs + b.durationMs * i / (n - 1));
+          return out;
+        }
+        list.push({ times: times(play.projection.length), values: play.projection, color: COLOR[name], width: 1, dash: [1, 3] });
+        list.push({ times: times(play.values.length), values: play.values, color: COLOR[name],
+          width: name === "before" ? 3 : 1.6, dash: name === "after" ? [7, 4] : null });
+      });
+      specs.push({ label: "HUD Value Against Its Own 1D Projection (Dotted)", series: list });
+    }
+    function playedSeries(source, key, factor) {
+      var list = [{ times: source.times, values: source.ref[key] || source.ref, color: COLOR.ref, width: 1.4 }];
+      list[0].values = list[0].values.map(function (v) { return v * factor; });
+      BUILDS.forEach(function (name) {
+        var play = source.play[name];
+        var values = play && (play[key] || (Array.isArray(play) ? play : null));
+        if (values) list.push({ times: source.times, values: values.map(function (v) { return v * factor; }),
+          color: COLOR[name], width: name === "before" ? 3 : 1.6, dash: name === "after" ? [7, 4] : null });
+      });
+      return list;
+    }
+    if (ch.card) specs.push({ label: "HUD Card Progress Against Finger Progress (%)", series: playedSeries(ch.card, null, 100) });
+    if (c.transform) {
+      [["rotation", "Rotation (Degrees)", 1], ["scale", "Scale (x)", 1], ["shift", "Midpoint Travel (% Of Pad)", 1]].forEach(function (item) {
+        specs.push({ label: item[1], minSpan: item[0] === "scale" ? 0.1 : item[0] === "shift" ? 4 : 4, series: playedSeries(c.transform, item[0], item[2]) });
+      });
+    }
+    return specs;
+  }
+
+  var plots = [];
+  function buildPlots() {
+    var box = $("plots");
+    box.textContent = "";
+    plots = plotSpecs(capture()).map(function (spec) {
+      var canvas = el("canvas", { role: "img", "aria-label": spec.label });
+      box.appendChild(el("div", { class: "plot" }, [el("div", { class: "muted", text: spec.label }), canvas]));
+      var lo = Infinity, hi = -Infinity;
+      spec.series.forEach(function (s) {
+        s.values.forEach(function (v) { if (has(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } });
+      });
+      // Keep a floor on the range so tremor-sized differences do not fill the plot.
+      var short = (spec.minSpan || 1e-6) - (hi - lo);
+      if (short > 0) { lo -= short / 2; hi += short / 2; }
+      var pad = (hi - lo) * 0.08;
+      spec.lo = has(spec.floor) ? Math.max(spec.floor, lo - pad) : lo - pad;
+      spec.hi = hi + pad;
+      spec.canvas = canvas;
+      var move = function (event) {
+        var rect = canvas.getBoundingClientRect();
+        setTime(clamp((event.clientX - rect.left - 44) / (rect.width - 52), 0, 1) * state.end, true);
+      };
+      canvas.addEventListener("pointerdown", function (e) { canvas.setPointerCapture(e.pointerId); move(e); });
+      canvas.addEventListener("pointermove", function (e) { if (canvas.hasPointerCapture(e.pointerId)) move(e); });
+      return spec;
+    });
+  }
+  function drawPlots() {
+    plots.forEach(function (spec) {
+      var canvas = spec.canvas, w = canvas.clientWidth, h = 150;
+      var ctx = setupCanvas(canvas, w, h);
+      glass(ctx, w, h);
+      var x = function (t) { return 44 + (t / state.end) * (w - 52); };
+      var y = function (v) {
+        var f = (v - spec.lo) / (spec.hi - spec.lo);
+        return spec.invert ? 8 + f * (h - 16) : h - 8 - f * (h - 16);
+      };
+      ctx.fillStyle = "rgba(255,255,255,0.5)";
+      ctx.font = "11px -apple-system, system-ui, sans-serif";
+      var digits = Math.abs(spec.hi - spec.lo) < 10 ? 2 : 0;
+      ctx.fillText((spec.invert ? spec.lo : spec.hi).toFixed(digits), 6, 16);
+      ctx.fillText((spec.invert ? spec.hi : spec.lo).toFixed(digits), 6, h - 8);
+      spec.series.forEach(function (s) {
+        var pts = [];
+        s.values.forEach(function (v, i) { if (has(v)) pts.push([x(s.times[i]), y(v)]); });
+        stroke(ctx, pts, s.color, s.width, 1, s.dash);
+      });
+      stroke(ctx, [[x(state.t), 0], [x(state.t), h]], "#ffffff", 1, 0.55);
+    });
+  }
+
+  function draw() {
+    var c = capture();
+    BUILDS.forEach(function (b) { drawPad(c, b); drawSpecimen(c, b); });
+    drawPlots();
+    $("scrub").value = Math.round(state.t);
+    $("clock").textContent = Math.round(state.t) + " of " + Math.round(state.end) + " ms";
+  }
+  function setPlaying(value) {
+    state.playing = value;
+    state.held = 0;
+    $("play").textContent = value ? "Pause" : "Play";
+  }
+  function setTime(t, fromUser) {
+    state.t = clamp(t, 0, state.end);
+    if (fromUser) setPlaying(false);
+    draw();
+  }
+  function tick(now) {
+    var dt = state.last === null ? 0 : Math.min(60, now - state.last);
+    state.last = now;
+    if (state.playing) {
+      if (state.t >= state.end) {
+        state.held += dt;
+        if (state.held >= HOLD_MS) {
+          state.held = 0;
+          if (state.loop) state.t = 0; else setPlaying(false);
+        }
+      } else {
+        state.t = Math.min(state.end, state.t + dt * state.speed);
+      }
+      draw();
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // Metric table rows: [label, getter(build), digits, direction]. Direction -1 means lower is better.
+  function metricRows(c) {
+    var ch = c.channels[state.channel];
+    var m = function (key) { return function (b) { return (ch.metrics[b] || {})[key]; }; };
+    var f = function (key) { return function (b) { return (c.builds[b] || {})[key]; }; };
+    var rows = [
+      ["Detected Kind", function (b) { return c.builds[b] ? title(c.builds[b].kind) : "Failed"; }],
+      ["Playback Model", function (b) { return c.builds[b] && MODEL_NAMES[c.builds[b].model]; }],
+      ["Replay Start (ms From First Frame)", f("onsetMs"), 0],
+      ["Trimmed Lead (ms)", f("leadMs"), 0],
+      ["Duration (ms)", f("durationMs"), 0],
+      ["Position RMSE (% Of Pad)", m("rmse"), 2, -1],
+      ["Position Error P95 (% Of Pad)", m("p95"), 2, -1],
+      ["Position Error Max (% Of Pad)", m("max"), 2, -1],
+      ["2D R²", m("r2"), 4, 1],
+      ["Velocity RMSE (Pad/s)", m("velocityRmse"), 3, -1],
+      ["Peak Speed Ratio (1 Is Equal)", m("peakSpeedRatio"), 2]
+    ];
+    if (ch.truth) {
+      rows.push(
+        ["Input Against Truth, Noise Floor (% Of Pad)", function () { return ch.noiseRmse; }, 2],
+        ["Position RMSE Against Truth", m("truth_rmse"), 2, -1],
+        ["2D R² Against Truth", m("truth_r2"), 4, 1],
+        ["Velocity RMSE Against Truth", m("truth_velocityRmse"), 3, -1],
+        ["Peak Speed Ratio Against Truth", m("truth_peakSpeedRatio"), 2]
+      );
+    }
+    var s = function (key) { return function (b) { return (c.synthetic[b] || {})[key]; }; };
+    [["Onset Error (ms)", "onsetError", 0], ["Duration Error (ms)", "durationError", 0],
+      ["Impact Flagged", "impactDetected"], ["Impact Time Error (ms)", "impactError", 0],
+      ["Closest Approach To Corner (% Of Pad)", "cornerMiss", 2, -1],
+      ["Path Drift During Hold (% Of Pad)", "holdDrift", 2, -1],
+      ["HUD Specimen Travel During Hold (%)", "specimenHoldTravel", 1, -1],
+      ["Stagger Spacing Error (ms)", "staggerError", 0, -1],
+      ["Worst Track Onset Error (ms)", "trackOnsetError", 0],
+      ["Worst Track Motion End Error (ms)", "motionEndError", 0],
+      ["Worst Track Clip Minus Authored Motion (ms)", "trackDurationError", 0]
+    ].forEach(function (item) {
+      if (BUILDS.some(function (b) { return c.synthetic[b] && item[1] in c.synthetic[b]; })) {
+        rows.push([item[0], s(item[1]), item[2], item[3]]);
+      }
+    });
+    if (Object.keys(c.pooled).length) {
+      var p = function (key) { return function (b) { return (c.pooled[b] || {})[key]; }; };
+      rows.push(
+        ["All Tracks Position RMSE (% Of Pad)", p("rmse"), 2, -1],
+        ["All Tracks Position Error Max (% Of Pad)", p("max"), 2, -1],
+        ["All Tracks Velocity RMSE (Pad/s)", p("velocityRmse"), 3, -1],
+        ["All Cards Progress RMSE (%)", p("cardRmse"), 1, -1],
+        ["Stagger Delays (ms)", function (b) {
+          var v = c.builds[b] && c.builds[b].staggerMs;
+          return v ? v.map(Math.round).join(", ") : null;
+        }]
+      );
+    }
+    if (ch.card) rows.push(["HUD Card Progress RMSE (%)", function (b) { return ch.card.metrics[b]; }, 1, -1]);
+    if (c.transform) {
+      var tm = function (key) { return function (b) { return (c.transform.metrics[b] || {})[key]; }; };
+      rows.push(
+        ["Rotation RMSE (Degrees)", tm("rotationRmse"), 2, -1],
+        ["Scale RMSE (x)", tm("scaleRmse"), 3, -1],
+        ["Scale Progress RMSE (%)", tm("progressRmse"), 2, -1],
+        ["Midpoint Travel RMSE (% Of Pad)", tm("translationRmse"), 2, -1],
+        ["End Rotation (Input " + fmt(c.transform.endRotation, 1) + " Degrees)", tm("endRotation"), 1],
+        ["End Scale (Input Mapping " + fmt(c.transform.endScale, 2) + "x)", tm("endScale"), 2]
+      );
+    }
+    rows.push(
+      ["Exported Easing RMSE (% Of Travel)", f("easingRmse"), 2, -1],
+      ["Easing Peak Speed Ratio (1 Is Equal)", f("easingPeakRatio"), 2],
+      ["1D R², HUD Values", f("playedR2"), 3, 1],
+      ["1D R², Reported (Clamped At 0)", f("reportedR2"), 3, 1],
+      ["Fitted Easing Curve", f("curve")],
+      ["Crossed Path Handles", function (b) { var v = c.builds[b] && c.builds[b].crossedPath; return v && v[1] ? v[0] + " of " + v[1] : null; }],
+      ["Crossed Easing Handles", function (b) { var v = c.builds[b] && c.builds[b].crossedEasing; return v ? v[0] + " of " + v[1] : null; }],
+      ["Cubic Segments", function (b) { return f("cubics")(b) || null; }, 0],
+      ["Path Keyframes", function (b) { return f("keyframes")(b) || null; }, 0],
+      ["Tracks", f("trackCount"), 0],
+      ["Analyzer Summary", f("summary")]
+    );
+    return rows;
+  }
+
+  function renderMetrics(c) {
+    var table = $("metricTable");
+    table.textContent = "";
+    var columns = (c.builds.saved ? ["saved"] : []).concat(BUILDS);
+    var head = el("tr", {}, [el("th", { text: "Metric" })]);
+    columns.forEach(function (b) { head.appendChild(el("th", { text: NAMES[b] })); });
+    head.appendChild(el("th", { text: "After Minus Before" }));
+    table.appendChild(el("thead", {}, [head]));
+    table.style.setProperty("--cols", columns.length + 1);
+    var body = el("tbody");
+    metricRows(c).forEach(function (row) {
+      var label = row[0], get = row[1], digits = row[2], direction = row[3];
+      var tr = el("tr", {}, [el("td", { text: label })]);
+      columns.forEach(function (b) {
+        var v = get(b), text;
+        if (typeof v === "number") text = fmt(v, digits || 0);
+        else if (typeof v === "boolean") text = v ? "Yes" : "No";
+        else text = has(v) ? v : "n/a";
+        tr.appendChild(el("td", { text: text, class: label === "Analyzer Summary" ? "" : "num" }));
+      });
+      var a = get("after"), z = get("before"), delta = el("td", { class: "num" });
+      if (typeof a === "number" && typeof z === "number") {
+        var d = a - z, small = Math.abs(d) < 0.5 * Math.pow(10, -(digits || 0));
+        delta.textContent = small ? "0" : (d > 0 ? "+" : "") + d.toFixed(digits || 0);
+        if (!small && direction) delta.className = "num " + (d * direction > 0 ? "better" : "worse");
+      } else {
+        delta.textContent = !has(a) && !has(z) ? "n/a" : String(a) === String(z) ? "Same" : "Changed";
+      }
+      tr.appendChild(delta);
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+  }
+
+  function renderLegend(c) {
+    var ch = c.channels[state.channel];
+    var items = [["Input Reference", COLOR.ref, false]];
+    if (ch.truth) items.push(["Noise-Free Truth", COLOR.truth, true]);
+    if (ch.play.saved) items.push(["Saved By HUD", COLOR.saved, true]);
+    items.push(["Before", COLOR.before, false], ["After", COLOR.after, true]);
+    var box = $("legend");
+    box.textContent = "";
+    items.forEach(function (item) {
+      var line = el("i", { class: item[2] ? "dashed" : "" });
+      line.style.borderColor = item[1];
+      box.appendChild(el("span", { class: "key" }, [line, document.createTextNode(item[0])]));
+    });
+    $("channelNote").textContent = "Scored against " + ch.note + ".";
+  }
+
+  function selectChannel(index) {
+    state.channel = index;
+    var c = capture();
+    renderLegend(c);
+    renderMetrics(c);
+    buildPlots();
+    draw();
+  }
+
+  function select(index) {
+    state.index = (index + CAPTURES.length) % CAPTURES.length;
+    var c = capture();
+    var detail = $("detail");
+    detail.style.opacity = "0";
+    requestAnimationFrame(function () { requestAnimationFrame(function () { detail.style.opacity = "1"; }); });
+
+    var end = c.endMs;
+    c.channels.forEach(function (ch) { end = Math.max(end, ch.times[ch.times.length - 1]); });
+    BUILDS.forEach(function (b) {
+      var info = c.builds[b];
+      if (info) end = Math.max(end, info.onsetMs + info.durationMs);
+      var play = c.playback[b];
+      if (info && play && play.settle) end = Math.max(end, info.onsetMs + play.settle.durationMs / play.timeScale);
+    });
+    state.end = Math.max(1, end);
+    state.t = 0;
+    state.held = 0;
+    $("scrub").max = Math.ceil(state.end);
+    $("pick").value = state.index;
+    $("captureTitle").textContent = c.title;
+    $("captureIntent").textContent = c.intent;
+    $("captureInput").textContent = c.reference + ".";
+    var flags = $("captureFlags");
+    flags.textContent = "";
+    c.flags.forEach(function (flag) { flags.appendChild(el("li", { text: flag })); });
+    BUILDS.forEach(function (b) {
+      var box = $("chips-" + b), info = c.builds[b];
+      box.textContent = "";
+      if (!info) return;
+      [title(info.kind), MODEL_NAMES[info.model] + " Model", Math.round(info.durationMs) + " ms"].forEach(function (text) {
+        box.appendChild(el("span", { class: "chip", text: text }));
+      });
+    });
+    var pick = $("channel");
+    pick.textContent = "";
+    c.channels.forEach(function (ch, i) { pick.appendChild(el("option", { value: i, text: ch.label })); });
+    // Multi-finger captures, and builds without a path, open on the first finger's track.
+    var tracksFirst = BUILDS.some(function (b) {
+      return c.builds[b] && (c.builds[b].kind === "multi" || !primaryChannel(c, b));
+    });
+    var initial = Math.max(0, tracksFirst ? c.channels.findIndex(function (ch) { return ch.key.charAt(0) === "f"; }) : 0);
+    pick.value = initial;
+    document.querySelectorAll("#captureTable tbody tr").forEach(function (tr) {
+      tr.setAttribute("aria-selected", Number(tr.dataset.index) === state.index ? "true" : "false");
+    });
+    selectChannel(initial);
+  }
+
+  // Page-level summary, computed from the embedded records.
+  function primary(c, b, key) {
+    var ch = primaryChannel(c, b);
+    return ch ? (ch.metrics[b] || {})[key] : undefined;
+  }
+  function renderHeader() {
+    var banner = $("banner");
+    if (META.sameSource) {
+      banner.className = "banner same";
+      banner.textContent = "Before and After compile identical MomoCore sources, so every difference on this page is zero by construction. Regenerate from a checkout with the changes to compare them.";
+    } else {
+      var changed = CAPTURES.filter(function (c) { return !c.identical; }).length;
+      banner.textContent = "After differs from Before on " + changed + " of " + CAPTURES.length + " captures.";
+    }
+    META.hudWarnings.forEach(function (warning) { banner.textContent += " " + warning; });
+    [
+      "Before " + META.baselineCommit + ", " + RULES[META.contracts.before],
+      "After sources " + META.afterHash + ", " + META.afterCheckout,
+      "After " + RULES[META.contracts.after],
+      "Inputs " + META.inputHash,
+      META.datasetCount + " dataset captures",
+      META.takeCount + " saved takes",
+      META.syntheticCount + " synthetic inputs",
+      "Generated " + META.generated
+    ].forEach(function (text) { $("meta").appendChild(el("span", { class: "chip", text: text })); });
+  }
+
+  function renderSummary() {
+    var table = $("summaryTable");
+    var head = el("tr");
+    ["Group", "Captures", "Changed Output", "Changed Kind", "Path RMSE Tally",
+      "Finger Tracks RMSE Tally", "Crossed Handles Before / After"
+    ].forEach(function (h) { head.appendChild(el("th", { text: h })); });
+    table.appendChild(el("thead", {}, [head]));
+    var body = el("tbody");
+    var tally = function (t) { return [t.lower, t.higher, t.same, t.notCompared].join(" / "); };
+    GROUPS.forEach(function (g) {
+      var row = DATA.groups[g[0]];
+      var tr = el("tr");
+      [g[1], row.captures, row.changedOutput, row.changedKind, tally(row.pathRmse), tally(row.trackRmse),
+        row.crossedHandles.before + " / " + row.crossedHandles.after
+      ].forEach(function (v) { tr.appendChild(el("td", { class: "num", text: String(v) })); });
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    table.appendChild(el("caption", { class: "muted", style: "caption-side: bottom; text-align: left; padding-top: 6px", text: "RMSE tallies count captures where After is lower / higher / same / not compared. Same means within 0.1% of pad." }));
+  }
+
+  function renderFindings() {
+    var out = [];
+    // A rebuilt take that reads as a different kind from the saved one is a proxy artifact.
+    function sameAsSaved(c) { return !c.builds.saved || c.builds.saved.kind === (c.builds.after || {}).kind; }
+    var turned = CAPTURES.filter(function (c) {
+      return c.builds.before && c.builds.after && c.builds.before.kind !== c.builds.after.kind;
+    });
+    if (turned.length) {
+      out.push("Detected kind changed on " + turned.map(function (c) {
+        return c.title + " (" + title(c.builds.before.kind) + " to " + title(c.builds.after.kind) + ")";
+      }).join(", ") + ".");
+    }
+    var pathless = CAPTURES.filter(function (c) { return c.builds.after && !primaryChannel(c, "after"); });
+    if (pathless.length) {
+      out.push("After fits no single path on " + pathless.length + " multi-finger captures, so their path columns read n/a. Compare the finger track and card numbers.");
+    }
+    BUILDS.forEach(function (b) {
+      var cut = CAPTURES.filter(function (c) { return c.builds[b] && c.builds[b].stackCutoff && sameAsSaved(c); });
+      if (cut.length) {
+        out.push("The " + NAMES[b] + " HUD stack stops before the last finger finishes on " + cut.map(function (c) {
+          var s = c.builds[b].stackCutoff;
+          return c.title + " (" + Math.round(s.loopMs) + " of " + Math.round(s.lastMs) + " ms)";
+        }).join(", ") + ".");
+      }
+    });
+    CAPTURES.forEach(function (c) {
+      var s = c.synthetic.after;
+      if (!s) return;
+      var peak = primary(c, "after", "truth_peakSpeedRatio");
+      if (has(peak) && peak < 0.8) {
+        out.push(c.title + ". The playback reaches " + fmt(peak * 100, 0) + "% of the authored peak speed.");
+      }
+      if (has(s.specimenHoldTravel) && s.specimenHoldTravel > 5) {
+        out.push(c.title + ". The input holds still, but the HUD specimen moves through " +
+          fmt(s.specimenHoldTravel, 0) + "% of its travel during the hold. The stored 2D path drifts only " +
+          fmt(s.holdDrift, 1) + "% of pad.");
+      }
+      if (s.impactDetected === false) {
+        out.push(c.title + ". No impact is flagged, and the playback comes no closer than " +
+          fmt(s.cornerMiss, 1) + "% of pad to the authored corner.");
+      }
+      if (c.id === "syn_ringing" && c.builds.after) {
+        out.push(c.title + ". The analyzer keeps " + Math.round(c.builds.after.durationMs) + " ms of " +
+          Math.round(s.authoredMotionMs) + " ms of authored motion.");
+      }
+      if (has(s.trackOnsetError) && Math.abs(s.trackOnsetError) > 16) {
+        out.push(c.title + ". Stagger spacing is within " + fmt(s.staggerError, 0) + " ms, but one finger starts " +
+          Math.abs(Math.round(s.trackOnsetError)) + " ms " + (s.trackOnsetError < 0 ? "early" : "late") + ".");
+      }
+    });
+    var phase = CAPTURES.filter(function (c) {
+      var b = c.builds.after, play = c.playback.after;
+      return b && b.kind === "bounce" && Math.abs(play.projection[0] - play.values[0]) > 0.25;
+    });
+    if (phase.length) {
+      out.push("The HUD bounce card does not start where the capture's own 1D projection does: " +
+        phase.map(function (c) {
+          return c.title + " (card " + fmt(c.playback.after.values[0], 2) + ", projection " + fmt(c.playback.after.projection[0], 2) + ")";
+        }).join(", ") + ".");
+    }
+    var weak = CAPTURES.filter(function (c) {
+      var b = c.builds.after;
+      return b && has(b.playedR2) && b.playedR2 < 0.5;
+    });
+    if (weak.length) {
+      out.push("The HUD curve fits its own 1D projection poorly (1D R² below 0.5) on " + weak.map(function (c) {
+        return c.title + " (1D " + fmt(c.builds.after.playedR2, 2) + ", path 2D " + fmt(primary(c, "after", "r2"), 4) + ")";
+      }).join(", ") + ". A scalar score and a path score answer different questions.");
+    }
+    CAPTURES.forEach(function (c) {
+      var saved = c.builds.saved, before = c.builds.before;
+      if (saved && before && saved.kind !== before.kind) {
+        out.push("The rebuilt input for " + c.title + " reads as " + title(before.kind) + " while the HUD saved " +
+          title(saved.kind) + ". Treat its Before and After numbers as proxy results.");
+      }
+    });
+    var errors = CAPTURES.filter(function (c) { return !c.builds.after; });
+    if (errors.length) out.push("No After result for " + errors.map(function (c) { return c.title; }).join(", ") + ".");
+    if (!out.length) out.push("None of the automated checks fired.");
+    out.forEach(function (text) { $("findings").appendChild(el("li", { text: text })); });
+  }
+
+  function pairCell(c, getter, digits, direction) {
+    var a = getter("before"), b = getter("after");
+    var show = function (v) { return typeof v === "number" ? fmt(v, digits) : has(v) ? v : "n/a"; };
+    var td = el("td", { class: "num" });
+    if (!has(a) && !has(b)) { td.textContent = "n/a"; return td; }
+    td.appendChild(document.createTextNode(show(a) + " / "));
+    var after = el("span", { text: show(b) });
+    if (direction && typeof a === "number" && typeof b === "number" && Math.abs(b - a) >= 0.5 * Math.pow(10, -digits)) {
+      after.className = (b - a) * direction > 0 ? "better" : "worse";
+    }
+    td.appendChild(after);
+    return td;
+  }
+
+  function renderCaptureTable() {
+    var table = $("captureTable");
+    table.textContent = "";
+    var head = el("tr");
+    ["Capture", "Kind", "Path RMSE (%)", "Path 2D R²", "Path Velocity RMSE", "Easing RMSE (%)", "Easing Peak", "Finger Tracks RMSE (%)",
+      "Card Progress RMSE (%)", "1D R²", "Rotation RMSE", "Scale RMSE", "Crossed Handles", "Replay Start (ms)",
+      "Duration (ms)"].forEach(function (h) {
+      head.appendChild(el("th", { text: h }));
+    });
+    table.appendChild(el("thead", {}, [head]));
+    var body = el("tbody");
+    CAPTURES.forEach(function (c, i) {
+      if (state.filter !== "all" && c.group !== state.filter) return;
+      var build = function (key) { return function (b) { return (c.builds[b] || {})[key]; }; };
+      var tr = el("tr", { tabindex: "0", "data-index": i, "aria-selected": i === state.index ? "true" : "false" });
+      tr.appendChild(el("td", { text: c.title }));
+      tr.appendChild(pairCell(c, function (b) { return c.builds[b] ? title(c.builds[b].kind) : "Failed"; }, 0));
+      tr.appendChild(pairCell(c, function (b) { return primary(c, b, "rmse"); }, 2, -1));
+      tr.appendChild(pairCell(c, function (b) { return primary(c, b, "r2"); }, 4, 1));
+      tr.appendChild(pairCell(c, function (b) { return primary(c, b, "velocityRmse"); }, 2, -1));
+      tr.appendChild(pairCell(c, build("easingRmse"), 2, -1));
+      tr.appendChild(pairCell(c, build("easingPeakRatio"), 2));
+      tr.appendChild(pairCell(c, function (b) { return (c.pooled[b] || {}).rmse; }, 2, -1));
+      tr.appendChild(pairCell(c, function (b) { return (c.pooled[b] || {}).cardRmse; }, 1, -1));
+      tr.appendChild(pairCell(c, build("playedR2"), 3, 1));
+      tr.appendChild(pairCell(c, function (b) { return c.transform && (c.transform.metrics[b] || {}).rotationRmse; }, 2, -1));
+      tr.appendChild(pairCell(c, function (b) { return c.transform && (c.transform.metrics[b] || {}).scaleRmse; }, 3, -1));
+      tr.appendChild(pairCell(c, function (b) {
+        var info = c.builds[b];
+        return info ? info.crossedPath[0] + info.crossedEasing[0] : null;
+      }, 0, -1));
+      tr.appendChild(pairCell(c, build("onsetMs"), 0));
+      tr.appendChild(pairCell(c, build("durationMs"), 0));
+      var open = function () {
+        select(i);
+        $("playback").scrollIntoView({ behavior: "smooth" });
+      };
+      tr.addEventListener("click", open);
+      tr.addEventListener("keydown", function (e) { if (e.key === "Enter") open(); });
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+  }
+
+  function renderFilters() {
+    [["all", "All"]].concat(GROUPS).forEach(function (g) {
+      var button = el("button", { type: "button", text: g[1], "aria-pressed": g[0] === state.filter ? "true" : "false" });
+      button.addEventListener("click", function () {
+        state.filter = g[0];
+        document.querySelectorAll("#filters button").forEach(function (b) { b.setAttribute("aria-pressed", "false"); });
+        button.setAttribute("aria-pressed", "true");
+        renderCaptureTable();
+      });
+      $("filters").appendChild(button);
+    });
+  }
+
+  function renderPicker() {
+    GROUPS.forEach(function (g) {
+      var group = el("optgroup", { label: g[1] });
+      CAPTURES.forEach(function (c, i) {
+        if (c.group !== g[0]) return;
+        var info = c.builds.after || c.builds.before;
+        group.appendChild(el("option", { value: i, text: c.title + " (" + title(info.kind) + ")" }));
+      });
+      $("pick").appendChild(group);
+    });
+  }
+
+  $("pick").addEventListener("change", function (e) { select(Number(e.target.value)); });
+  $("prev").addEventListener("click", function () { select(state.index - 1); });
+  $("next").addEventListener("click", function () { select(state.index + 1); });
+  $("play").addEventListener("click", function () {
+    if (!state.playing && state.t >= state.end) state.t = 0;
+    setPlaying(!state.playing);
+    draw();
+  });
+  $("speed").addEventListener("change", function (e) { state.speed = Number(e.target.value); });
+  $("loop").addEventListener("change", function (e) { state.loop = e.target.checked; });
+  $("scrub").addEventListener("input", function (e) { setTime(Number(e.target.value), true); });
+  $("channel").addEventListener("change", function (e) { selectChannel(Number(e.target.value)); });
+  document.addEventListener("keydown", function (e) {
+    if (/^(INPUT|SELECT|BUTTON|TEXTAREA)$/.test(e.target.tagName)) return;
+    if (e.key === " ") { e.preventDefault(); $("play").click(); }
+    if (e.key === "ArrowLeft") { e.preventDefault(); setTime(state.t - 8, true); }
+    if (e.key === "ArrowRight") { e.preventDefault(); setTime(state.t + 8, true); }
+  });
+  window.addEventListener("resize", draw);
+
+  function selfTest() {
+    var problems = [], states = 0;
+    window.removeEventListener("resize", draw);
+    window.onerror = function (message) { problems.push(String(message)); };
+    function inspect(where) {
+      var bad = document.body.innerText.match(/\b(NaN|undefined|Infinity|null)\b|\[object/);
+      if (bad) problems.push(where + " shows " + bad[0]);
+      BUILDS.forEach(function (b) {
+        if ($("pad-" + b).width < 100) problems.push(where + " has a collapsed " + b + " pad");
+        if (capture().builds[b] && !drawnChannels(capture(), b).length) problems.push(where + " draws no " + b + " playback");
+      });
+    }
+    var counts, visited, advanced, looped;
+    try {
+      CAPTURES.forEach(function (c, i) {
+        select(i);
+        var total = $("channel").options.length;
+        for (var k = 0; k < total; k++) {
+          $("channel").value = k;
+          $("channel").dispatchEvent(new Event("change"));
+          [0, 0.37, 1].forEach(function (f) { setTime(state.end * f, true); states++; });
+          inspect(c.id + " channel " + k);
+        }
+      });
+      counts = ["Dataset", "Takes", "Synthetic", "All"].map(function (name) {
+        [].filter.call(document.querySelectorAll("#filters button"), function (b) { return b.textContent === name; })[0].click();
+        return name + " " + document.querySelectorAll("#captureTable tbody tr").length;
+      });
+      document.querySelectorAll("#captureTable tbody tr")[2].click();
+      visited = [$("captureTitle").textContent];
+      $("next").click(); visited.push($("captureTitle").textContent);
+      $("prev").click(); visited.push($("captureTitle").textContent);
+      select(0); setPlaying(true); state.t = 0; state.last = null; tick(1000); tick(1050);
+      advanced = state.t.toFixed(1);
+      state.t = state.end; state.held = 0;
+      for (var j = 1; j < 20; j++) tick(1050 + j * 50);
+      looped = state.t.toFixed(1);
+      setPlaying(false);
+    } catch (error) { problems.push(error.stack || error.message); }
+    var report = el("pre", { id: "selfTest", text: [
+      "captures " + CAPTURES.length + ", states " + states, (counts || []).join(", "),
+      "row, next, previous: " + (visited || []).join(", "), "clock " + advanced + " ms, looped to " + looped,
+      "banner: " + $("banner").textContent,
+      problems.length ? "PROBLEMS " + problems.slice(0, 10).join(" | ") : "NO PROBLEMS"
+    ].join("\n\n") });
+    report.style.whiteSpace = "pre-wrap";
+    var main = document.querySelector("main");
+    [].forEach.call(main.children, function (node) { node.style.display = "none"; });
+    main.appendChild(report);
+  }
+
+  renderHeader();
+  renderSummary();
+  renderFindings();
+  renderPicker();
+  renderFilters();
+  renderCaptureTable();
+  setPlaying(state.playing);
+  var start = CAPTURES.findIndex(function (c) { return c.id === "mo_6q2a2e"; });
+  select(start < 0 ? 0 : start);
+  if (META.selfTest) selfTest();
+  else requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

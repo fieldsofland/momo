@@ -1,4 +1,5 @@
 import Foundation
+import IOKit
 import CMultitouch
 import MomoCore
 
@@ -9,6 +10,30 @@ public final class TrackpadCapture: @unchecked Sendable {
     private let lock = NSLock()
     private var isRunning = false
     private var isHardwareActive = false
+    private var padAspectRatio: Double?
+
+    /// Read once per session. The capture bridge merges devices, so avoid
+    /// attributing another pad's geometry when their proportions disagree.
+    static func sensorAspectRatio() -> Double? {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault,
+                IOServiceMatching("AppleMultitouchDevice"), &iterator) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(iterator) }
+        var ratio: Double?
+        while true {
+            let device = IOIteratorNext(iterator)
+            guard device != 0 else { return ratio }
+            defer { IOObjectRelease(device) }
+            func dimension(_ key: String) -> Double? {
+                let value = IORegistryEntryCreateCFProperty(device, key as CFString, nil, 0)?.takeRetainedValue()
+                return (value as? NSNumber)?.doubleValue
+            }
+            guard let w = dimension("Sensor Surface Width"), let h = dimension("Sensor Surface Height"),
+                  h > 0, (0.25...4).contains(w / h) else { continue }
+            if let ratio, abs(ratio - w / h) > 0.01 { return nil }
+            ratio = w / h
+        }
+    }
 
     public init() {}
 
@@ -23,6 +48,7 @@ public final class TrackpadCapture: @unchecked Sendable {
             lock.unlock()
             return active
         }
+        padAspectRatio = Self.sensorAspectRatio()
         isRunning = true
         lock.unlock()
 
@@ -81,8 +107,8 @@ public final class TrackpadCapture: @unchecked Sendable {
             }
         }
 
-        let frame = TrackpadFrame(tMs: tMs, touches: activeTouches)
         lock.lock()
+        let frame = TrackpadFrame(tMs: tMs, touches: activeTouches, padAspectRatio: padAspectRatio)
         let cb = onFrame
         lock.unlock()
         cb?(frame)

@@ -4,3 +4,6 @@
 *.xcuserstate
 DerivedData/
 harness-report.html
+momo-algo-review.html
+momo-algo-review.json
+Tools/MotionReview/__pycache__/

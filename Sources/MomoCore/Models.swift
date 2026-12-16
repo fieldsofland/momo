@@ -35,9 +35,14 @@ public struct TrackpadFrame: Codable, Sendable, Equatable {
     public let tMs: Double
     public let touches: [TouchSample]
 
-    public init(tMs: Double, touches: [TouchSample]) {
+    /// Width divided by height. Legacy and synthetic frames without a
+    /// physical surface keep their original normalized, square coordinates.
+    public let padAspectRatio: Double?
+
+    public init(tMs: Double, touches: [TouchSample], padAspectRatio: Double? = nil) {
         self.tMs = tMs
         self.touches = touches
+        self.padAspectRatio = padAspectRatio
     }
 }
 
@@ -112,6 +117,7 @@ public struct TimingSummary: Codable, Sendable, Equatable {
     public let frameCount: Int
     public let trimmedLeadMs: Double
     public let trimmedTailMs: Double
+    public let padAspectRatio: Double?
 
     public init(
         durationMs: Double,
@@ -121,7 +127,8 @@ public struct TimingSummary: Codable, Sendable, Equatable {
         sampleRateHz: Double,
         frameCount: Int,
         trimmedLeadMs: Double,
-        trimmedTailMs: Double
+        trimmedTailMs: Double,
+        padAspectRatio: Double? = nil
     ) {
         self.durationMs = durationMs
         self.rawDurationMs = rawDurationMs
@@ -131,6 +138,7 @@ public struct TimingSummary: Codable, Sendable, Equatable {
         self.frameCount = frameCount
         self.trimmedLeadMs = trimmedLeadMs
         self.trimmedTailMs = trimmedTailMs
+        self.padAspectRatio = padAspectRatio
     }
 }
 
@@ -155,6 +163,12 @@ public struct BezierFit: Codable, Sendable, Equatable {
     public let rmse: Double
     public let rSquared: Double
     public let css: String
+
+    var controlPoints: [Double] { [x1, y1, x2, y2] }
+
+    public func value(at progress: Double) -> Double {
+        CurveMath.evalCubicBezier(x: progress, x1: x1, y1: y1, x2: x2, y2: y2)
+    }
 
     public init(x1: Double, y1: Double, x2: Double, y2: Double, family: String = "Ease Out", rmse: Double, rSquared: Double) {
         self.x1 = x1
@@ -310,6 +324,9 @@ public struct PathKeyframe2D: Codable, Sendable, Equatable {
 }
 
 public struct PathFit: Codable, Sendable, Equatable {
+    /// Points and cubic controls are normalized by axis. Arc lengths,
+    /// speeds, and standalone SVG coordinates use equal pad-height units.
+    public let padAspectRatio: Double?
     public let arcLength: Double
     public let fittedArcLength: Double
     public let linearity: Double
@@ -324,6 +341,9 @@ public struct PathFit: Codable, Sendable, Equatable {
     public let keyframes: [PathKeyframe2D]
     public let sampledPoints: [PathKeyframe2D]
     public let rawPoints: [PathKeyframe2D]
+    /// Time-aligned XY scores. A legacy take without raw positions has no score.
+    public private(set) var rmse: Double?
+    public private(set) var rSquared: Double?
 
     public init(
         arcLength: Double,
@@ -339,8 +359,10 @@ public struct PathFit: Codable, Sendable, Equatable {
         impactTimesMs: [Double] = [],
         keyframes: [PathKeyframe2D],
         sampledPoints: [PathKeyframe2D],
-        rawPoints: [PathKeyframe2D] = []
+        rawPoints: [PathKeyframe2D] = [],
+        padAspectRatio: Double? = nil
     ) {
+        self.padAspectRatio = padAspectRatio
         self.arcLength = arcLength
         self.fittedArcLength = fittedArcLength ?? arcLength
         self.linearity = linearity
@@ -354,8 +376,40 @@ public struct PathFit: Codable, Sendable, Equatable {
         self.impactTimesMs = impactTimesMs
         self.keyframes = keyframes
         self.sampledPoints = sampledPoints
-        self.rawPoints = rawPoints.isEmpty ? sampledPoints : rawPoints
+        self.rawPoints = rawPoints
+        measureFidelity()
     }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        padAspectRatio = try values.decodeIfPresent(Double.self, forKey: .padAspectRatio)
+        arcLength = try values.decode(Double.self, forKey: .arcLength)
+        fittedArcLength = try values.decodeIfPresent(Double.self, forKey: .fittedArcLength) ?? arcLength
+        linearity = try values.decode(Double.self, forKey: .linearity)
+        maxPerpDeviation = try values.decode(Double.self, forKey: .maxPerpDeviation)
+        minorSpan = try values.decodeIfPresent(Double.self, forKey: .minorSpan) ?? 0
+        aspect2D = try values.decodeIfPresent(Double.self, forKey: .aspect2D) ?? 0
+        maxSpatialError = try values.decodeIfPresent(Double.self, forKey: .maxSpatialError) ?? 0
+        svgPath = try values.decodeIfPresent(String.self, forKey: .svgPath) ?? ""
+        cubicSegments = try values.decodeIfPresent([CubicBezierSegment2D].self, forKey: .cubicSegments) ?? []
+        timingKnots = try values.decodeIfPresent([PathTimingKnot].self, forKey: .timingKnots) ?? []
+        impactTimesMs = try values.decodeIfPresent([Double].self, forKey: .impactTimesMs) ?? []
+        keyframes = try values.decode([PathKeyframe2D].self, forKey: .keyframes)
+        sampledPoints = try values.decode([PathKeyframe2D].self, forKey: .sampledPoints)
+        rawPoints = try values.decodeIfPresent([PathKeyframe2D].self, forKey: .rawPoints) ?? []
+        measureFidelity()
+    }
+
+    private mutating func measureFidelity() {
+        let score = fidelity
+        rmse = score?.rmse
+        rSquared = score?.rSquared
+    }
+
+    public var evaluator: PathEvaluator { PathEvaluator(self) }
+
+    /// Joint 2D fit against the saved raw positions at their normalized capture times.
+    public var fidelity: PathFidelity? { evaluator.fidelity(against: rawPoints) }
 }
 
 public struct TransformKeyframe: Codable, Sendable, Equatable {
@@ -420,6 +474,65 @@ public struct TransformFit: Codable, Sendable, Equatable {
         self.keyframes = keyframes
         self.sampled = sampled
     }
+
+    /// A net angle of zero can be a full turn out and back. Describe
+    /// the excursion when the finger reverses by more than sensor drift.
+    var rotationDescription: String {
+        let frames = sampled.isEmpty ? keyframes : sampled
+        let peak = frames.map(\.rotationDeg).max { abs($0) < abs($1) } ?? totalRotationDeg
+        let finish = abs(totalRotationDeg) < 0.05 ? 0 : totalRotationDeg
+        let end = String(format: "%.1f deg", finish)
+        if abs(peak) > abs(finish) + 3 {
+            return String(format: "%+.1f deg back to ", peak) + end
+        }
+        return String(format: "%+.1f deg", finish)
+    }
+
+    var scaleDescription: String {
+        let peak = maxScale - startScale > startScale - minScale ? maxScale : minScale
+        if abs(peak - startScale) > abs(endScale - startScale) + 0.03 {
+            return String(format: "%.2fx to %.2fx back to %.2fx", startScale, peak, endScale)
+        }
+        return String(format: "%.2fx to %.2fx", startScale, endScale)
+    }
+
+    /// The samples preserve reversals that an endpoint Bézier cannot represent.
+    public func sample(at progress: Double) -> TransformKeyframe {
+        let t = max(0, min(1, progress))
+        let frames = sampled.isEmpty ? keyframes : sampled
+        let first = frames.first
+        let last = frames.last
+        let startMs = first?.tMs ?? 0
+        let spanMs = (last?.tMs ?? startMs) - startMs
+        let timeMs = startMs + t * spanMs
+        let upper = frames.firstIndex { spanMs > 0 ? $0.tMs >= timeMs : $0.t >= t }
+        let a = upper.map { frames[max(0, $0 - 1)] } ?? last
+        let b = upper.map { frames[$0] } ?? last
+        let fraction: Double
+        if let a, let b, spanMs > 0, a.tMs < b.tMs {
+            fraction = (timeMs - a.tMs) / (b.tMs - a.tMs)
+        } else if let a, let b, a.t < b.t {
+            fraction = (t - a.t) / (b.t - a.t)
+        } else {
+            fraction = 0
+        }
+
+        func mix(_ a: Double, _ b: Double, _ fraction: Double) -> Double {
+            a + (b - a) * fraction
+        }
+
+        let scale = (sampled.isEmpty ? scaleCurve : nil).map { mix(startScale, endScale, $0.value(at: t)) }
+            ?? mix(a?.scale ?? startScale, b?.scale ?? endScale, frames.isEmpty ? t : fraction)
+        let rotation = (sampled.isEmpty ? rotationCurve : nil).map { totalRotationDeg * $0.value(at: t) }
+            ?? mix(a?.rotationDeg ?? 0, b?.rotationDeg ?? totalRotationDeg, frames.isEmpty ? t : fraction)
+        return TransformKeyframe(
+            t: t, tMs: timeMs,
+            x: mix(a?.x ?? 0, b?.x ?? translationX, frames.isEmpty ? t : fraction),
+            y: mix(a?.y ?? 0, b?.y ?? translationY, frames.isEmpty ? t : fraction),
+            scale: scale, rotationDeg: rotation
+        )
+    }
+
 }
 
 public struct FingerTrackSummary: Codable, Sendable, Equatable {
@@ -453,6 +566,35 @@ public struct FingerTrackSummary: Codable, Sendable, Equatable {
         self.bezier = bezier
         self.keyframes = keyframes
         self.sampled = sampled
+    }
+
+    /// Project the recorded excursion onto the specimen's horizontal rail.
+    /// A returning stroke's small endpoint drift is an unreliable direction.
+    public func specimenProgress(at time: Double, padAspectRatio: Double? = nil) -> Double {
+        let frames = sampled.isEmpty ? keyframes : sampled
+        guard let first = frames.first, let last = frames.last else {
+            return bezier.value(at: time)
+        }
+        // Work in pad heights, as the exported motion does. A circular
+        // return on a wide surface otherwise has two apparent farthest
+        // points and neighboring cards can choose opposite directions.
+        let aspect = padAspectRatio.flatMap { (0.25...4).contains($0) ? $0 : nil } ?? 1
+        func reach(_ point: PathKeyframe2D) -> Double {
+            hypot((point.x - first.x) * aspect, point.y - first.y)
+        }
+        let farthest = frames.max { reach($0) < reach($1) } ?? first
+        let extent = reach(farthest)
+        guard extent > 1e-9 else { return 0 }
+        let travel = hypot(deltaX * aspect, deltaY)
+        let dx = travel >= extent * 0.5 ? deltaX * aspect / travel : (farthest.x - first.x) * aspect / extent
+        let dy = travel >= extent * 0.5 ? deltaY / travel : (farthest.y - first.y) / extent
+        let upper = frames.firstIndex { $0.t >= time }
+        let a = upper.map { frames[max(0, $0 - 1)] } ?? last
+        let b = upper.map { frames[$0] } ?? last
+        let fraction = a.t < b.t ? (time - a.t) / (b.t - a.t) : 0
+        let x = a.x + fraction * (b.x - a.x) - first.x
+        let y = a.y + fraction * (b.y - a.y) - first.y
+        return (x * aspect * dx + y * dy) / extent
     }
 }
 
@@ -567,7 +709,14 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
     public let createdAt: String
     public let detectedKind: MotionKind
     public let recommendedModel: FitModel
-    public var selectedModel: FitModel
+    public var selectedModel: FitModel {
+        didSet {
+            if selectedModel != oldValue {
+                snippets = CodeGenerator.generate(kind: detectedKind, model: selectedModel,
+                                                  timing: timing, fits: fits, rawCurve: rawCurve)
+            }
+        }
+    }
     public var context: StageContext
     public let timing: TimingSummary
     public let metrics: MotionMetrics
@@ -575,48 +724,52 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
     public let fits: MotionFits
     public var snippets: CodeSnippets
 
-    /// Clean, human-readable 1-line motion chip pasted directly into prompts (Wispr Flow style).
-    /// Readable in-line AND references the full local take ID for MCP `get_take`.
+    /// One line for a prompt. The take ID refers to the full capture.
     public var promptReference: String {
         let dur = Int(round(timing.scaledDurationMs))
+        let detail: String
         switch detectedKind {
-        case .easing:
-            return "[motion: \(fits.bezier.family) \(fits.bezier.css) \(dur)ms | id:\(id)]"
-        case .spring:
-            return String(
-                format: "[motion: Spring stiffness=%.0f damping=%.1f %dms | id:%@]",
-                fits.spring.stiffness, fits.spring.damping, dur, id
-            )
-        case .bounce:
-            return "[motion: Bounce \(fits.bounce.keyframes.count) keyframes \(dur)ms \(fits.bounce.cssLinear) | id:\(id)]"
+        case .easing, .spring, .bounce:
+            switch selectedModel {
+            case .bezier:
+                detail = "\(fits.bezier.family) \(fits.bezier.css)"
+            case .spring:
+                let spring = fits.spring
+                detail = String(format: "Spring stiffness=%.2f damping=%.2f initialVelocity=%.2f",
+                                spring.stiffness, spring.damping, spring.initialVelocity)
+            case .bounce where detectedKind == .bounce && fits.bounce.isFloorBounce:
+                detail = "Floor Bounce"
+            case .bounce, .keyframes:
+                detail = "Keyframe Motion"
+            case .raw:
+                detail = "Raw Motion"
+            }
         case .path:
-            let kfCount = fits.path?.keyframes.count ?? 0
-            return "[motion: Position Path \(kfCount) keyframes \(dur)ms | id:\(id)]"
+            detail = "Position Path \(fits.path?.keyframes.count ?? 0) keyframes"
         case .scale:
-            if let tf = fits.transform {
-                return String(format: "[motion: Scale %.2fx->%.2fx %dms | id:%@]", tf.startScale, tf.endScale, dur, id)
-            }
-            return "[motion: Scale \(dur)ms | id:\(id)]"
+            detail = fits.transform.map { "Scale \($0.scaleDescription)" } ?? "Scale"
         case .rotation:
-            if let tf = fits.transform {
-                return String(format: "[motion: Rotation %+.0fdeg %dms | id:%@]", tf.totalRotationDeg, dur, id)
-            }
-            return "[motion: Rotation \(dur)ms | id:\(id)]"
+            detail = fits.transform.map { "Rotation \($0.rotationDescription)" } ?? "Rotation"
         case .transform:
-            if let tf = fits.transform {
-                return String(format: "[motion: Scale %.2fx->%.2fx Rotate %+.0fdeg %dms | id:%@]", tf.startScale, tf.endScale, tf.totalRotationDeg, dur, id)
-            }
-            return "[motion: Pinch & Rotate \(dur)ms | id:\(id)]"
+            detail = fits.transform.map {
+                "Scale \($0.scaleDescription), Rotate \($0.rotationDescription)"
+            } ?? "Pinch & Rotate"
         case .multi:
-            if let multi = fits.multi {
-                return "[motion: Multi-Object \(multi.objectCount) tracks stagger \(Int(round(multi.averageStaggerMs)))ms \(dur)ms | id:\(id)]"
-            }
-            return "[motion: Multi-Object \(dur)ms | id:\(id)]"
+            detail = fits.multi.map {
+                "Multi-Object \($0.objectCount) tracks, \(Int(round($0.averageStaggerMs)))ms stagger"
+            } ?? "Multi-Object"
         }
+        return "[motion: \(detail) \(dur)ms | id:\(id)]"
     }
 
-    /// Clean, compact Motion JSON built specifically for pasting straight into an AI coding agent prompt (Wispr Flow style).
+    /// Motion parameters for agent prompts. The stored take retains the full sample arrays.
     public var compactAgentJSON: String {
+        func decimal(_ value: Double) -> Double { (value * 1_000).rounded() / 1_000 }
+
+        func positionKeyframe(_ keyframe: PathKeyframe2D) -> [String: Double] {
+            ["tMs": decimal(keyframe.tMs), "x": decimal(keyframe.x), "y": decimal(keyframe.y)]
+        }
+
         var payload: [String: Any] = [
             "id": id,
             "kind": detectedKind.rawValue,
@@ -625,69 +778,89 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
             "summary": metrics.summary
         ]
 
-        switch selectedModel {
-        case .bezier:
-            payload["easing"] = [
-                "family": fits.bezier.family,
-                "cubicBezier": [
-                    round(fits.bezier.x1 * 100) / 100,
-                    round(fits.bezier.y1 * 100) / 100,
-                    round(fits.bezier.x2 * 100) / 100,
-                    round(fits.bezier.y2 * 100) / 100
-                ],
-                "css": fits.bezier.css
-            ]
-        case .spring:
-            payload["spring"] = [
-                "mass": round(fits.spring.mass * 100) / 100,
-                "stiffness": Int(round(fits.spring.stiffness)),
-                "damping": round(fits.spring.damping * 10) / 10,
-                "response": round(fits.spring.response * 1000) / 1000,
-                "dampingRatio": round(fits.spring.dampingRatio * 1000) / 1000
-            ]
-        case .bounce, .keyframes, .raw:
-            if detectedKind == .path, let path = fits.path {
+        if let aspect = timing.padAspectRatio { payload["padAspectRatio"] = aspect }
+
+        switch detectedKind {
+        case .path:
+            if let path = fits.path {
                 payload["svgPath"] = path.svgPath
+                payload["rSquared"] = path.rSquared
+                payload["rmse"] = path.rmse
                 payload["cubicSegments"] = path.cubicSegments.count
                 payload["impactTimesMs"] = path.impactTimesMs.map { Int(round($0)) }
-                payload["timingKnots"] = path.timingKnots.map { k in
-                    [
-                        "t": round(k.t * 1000) / 1000,
-                        "s": round(k.s * 1000) / 1000,
-                        "dsdt": round(k.dsdt * 100) / 100
-                    ]
+                payload["timingKnots"] = path.timingKnots.map {
+                    ["t": decimal($0.t), "s": decimal($0.s), "dsdt": round($0.dsdt * 100) / 100]
                 }
-            } else {
-                payload["cssLinear"] = fits.bounce.cssLinear
-                payload["keyframes"] = fits.bounce.keyframes.map { kf in
-                    [
-                        "t": round(kf.t * 1000) / 1000,
-                        "tMs": Int(round(kf.tMs)),
-                        "value": round(kf.value * 1000) / 1000
-                    ]
-                }
+                payload["pathKeyframes"] = (path.keyframes.isEmpty ? path.sampledPoints : path.keyframes).map(positionKeyframe)
             }
-        }
-
-        if detectedKind == .transform, let tf = fits.transform {
-            payload["transform"] = [
-                "anchor": [round(tf.anchorX * 1000) / 1000, round(tf.anchorY * 1000) / 1000],
-                "scale": [round(tf.startScale * 100) / 100, round(tf.endScale * 100) / 100],
-                "rotationDeg": round(tf.totalRotationDeg * 10) / 10
-            ]
-        } else if detectedKind == .multi, let multi = fits.multi {
-            payload["multi"] = [
-                "objectCount": multi.objectCount,
-                "staggerDelaysMs": multi.staggerDelaysMs.map { Int(round($0)) },
-                "averageStaggerMs": Int(round(multi.averageStaggerMs))
-            ]
-        } else if detectedKind == .path, let path = fits.path {
-            payload["pathKeyframes"] = path.keyframes.map { kf in
-                [
-                    "tMs": Int(round(kf.tMs)),
-                    "x": round(kf.x * 1000) / 1000,
-                    "y": round(kf.y * 1000) / 1000
+        case .scale, .rotation, .transform:
+            if let tf = fits.transform {
+                var transform: [String: Any] = [
+                    "anchor": [decimal(tf.anchorX), decimal(tf.anchorY)],
+                    "scale": [decimal(tf.startScale), decimal(tf.endScale)],
+                    "rotationDeg": decimal(tf.totalRotationDeg),
+                    "translation": [decimal(tf.translationX), decimal(tf.translationY)],
+                    "keyframes": (tf.keyframes.isEmpty ? tf.sampled : tf.keyframes).map {
+                        ["tMs": decimal($0.tMs), "x": decimal($0.x), "y": decimal($0.y),
+                         "scale": decimal($0.scale), "rotationDeg": decimal($0.rotationDeg)]
+                    }
                 ]
+                transform["scaleBezier"] = tf.scaleCurve?.controlPoints
+                transform["rotationBezier"] = tf.rotationCurve?.controlPoints
+                payload["transform"] = transform
+            }
+        case .multi:
+            if let multi = fits.multi {
+                payload["multi"] = [
+                    "objectCount": multi.objectCount,
+                    "staggerDelaysMs": multi.staggerDelaysMs.map(decimal),
+                    "averageStaggerMs": decimal(multi.averageStaggerMs),
+                    "tracks": multi.tracks.map { track -> [String: Any] in
+                        [
+                            "trackIndex": track.trackIndex,
+                            "onsetMs": decimal(track.onsetMs),
+                            "durationMs": decimal(track.durationMs),
+                            "delta": [decimal(track.deltaX), decimal(track.deltaY)],
+                            "cubicBezier": track.bezier.controlPoints,
+                            "keyframes": (track.keyframes.isEmpty ? track.sampled : track.keyframes).map(positionKeyframe)
+                        ]
+                    }
+                ] as [String: Any]
+            }
+        case .easing, .spring, .bounce:
+            switch selectedModel {
+            case .bezier:
+                payload["easing"] = [
+                    "family": fits.bezier.family,
+                    "cubicBezier": fits.bezier.controlPoints,
+                    "css": fits.bezier.css
+                ] as [String: Any]
+            case .spring:
+                let spring = fits.spring
+                payload["playbackDurationMs"] = decimal(spring.playbackDurationMs(capturedMs: timing.scaledDurationMs))
+                payload["spring"] = [
+                    "mass": spring.mass,
+                    "stiffness": spring.stiffness,
+                    "damping": spring.damping,
+                    "initialVelocity": spring.initialVelocity,
+                    "response": decimal(spring.response),
+                    "dampingRatio": decimal(spring.dampingRatio)
+                ]
+            case .bounce where detectedKind == .bounce && fits.bounce.isFloorBounce:
+                payload["isFloorBounce"] = true
+                payload["cssLinear"] = fits.bounce.cssLinear
+                payload["keyframes"] = fits.bounce.keyframes.map {
+                    ["t": decimal($0.t), "tMs": decimal($0.tMs), "value": decimal($0.value)]
+                }
+            case .bounce, .keyframes:
+                payload["summary"] = nil
+                payload["keyframes"] = fits.keyframes.map {
+                    ["t": decimal($0.t), "tMs": decimal($0.tMs), "value": decimal($0.value)]
+                }
+            case .raw:
+                payload["keyframes"] = rawCurve.map {
+                    ["t": decimal($0.t), "tMs": decimal($0.t * timing.scaledDurationMs), "value": decimal($0.value)]
+                }
             }
         }
 

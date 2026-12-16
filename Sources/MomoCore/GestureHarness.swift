@@ -2,7 +2,7 @@ import Foundation
 
 public struct HarnessCaseResult: Sendable {
     public let name: String
-    public let expectedKind: MotionKind
+    public let expectedKind: MotionKind?
     public let actualKind: MotionKind
     public let passed: Bool
     public let analysis: MotionAnalysis
@@ -31,14 +31,24 @@ public enum GestureHarness {
             frames: make1DGesture(durationMs: 420, count: 52) { u in
                 CurveMath.evalCubicBezier(x: u, x1: 0.65, y1: 0.0, x2: 0.35, y2: 1.0) + tremor(u, amp: 0.010)
             },
-            extraCheck: { $0.fits.bezier.family == "Ease In-Out" && abs($0.fits.bezier.y1) < 0.01 && abs($0.fits.bezier.y2 - 1.0) < 0.01 }
+            extraCheck: { analysis in
+                let fit = analysis.fits.bezier
+                let errors = (0...100).map { i -> Double in
+                    let t = Double(i) / 100
+                    let reference = CurveMath.evalCubicBezier(x: t, x1: 0.65, y1: 0, x2: 0.35, y2: 1)
+                    return pow(fit.value(at: t) - reference, 2)
+                }
+                let speed = (fit.value(at: 0.51) - fit.value(at: 0.49)) / 0.02
+                return fit.family == "Ease In-Out" && sqrt(errors.reduce(0, +) / 101) < 0.015
+                    && abs(speed * 0.35 - 1) < 0.15
+            }
         ))
 
         results.append(runCase(
             name: "Floor Bounce (Zero Overshoot)",
             expected: .bounce,
             frames: makeFloorBounceGesture(durationMs: 520),
-            extraCheck: { $0.fits.bounce.bounceCount >= 2 }
+            extraCheck: { $0.fits.bounce.isFloorBounce && $0.fits.bounce.bounceCount == 4 }
         ))
 
         results.append(runCase(
@@ -61,7 +71,7 @@ public enum GestureHarness {
             name: "2-Finger Pinch Scale",
             expected: .scale,
             frames: makePinchScaleGesture(durationMs: 360),
-            extraCheck: { ($0.fits.transform?.endScale ?? 1.0) > 1.30 }
+            extraCheck: { ($0.fits.transform?.endScale ?? 1.0) > 1.30 && abs($0.timing.durationMs - 360) < 32 }
         ))
 
         results.append(runCase(
@@ -88,12 +98,13 @@ public enum GestureHarness {
             let svg = renderCaseSVG(res)
             let badgeColor = res.passed ? "#34d399" : "#f87171"
             let badgeText = res.passed ? "Pass" : "Fail"
+            let target = res.expectedKind.map { "Expected \($0.displayTitle)" } ?? "Freeform"
             return """
             <div class="card">
               <div class="card-head">
                 <div>
                   <div class="title">\(escapeHTML(res.name))</div>
-                  <div class="meta">Expected: \(res.expectedKind.displayTitle) / Got: \(res.actualKind.displayTitle) / \(Int(round(res.analysis.timing.scaledDurationMs))) ms</div>
+                  <div class="meta">\(target) / Detected \(res.actualKind.displayTitle) / \(Int(round(res.analysis.timing.scaledDurationMs))) ms</div>
                 </div>
                 <span class="badge" style="color:\(badgeColor);border-color:\(badgeColor)44;background:\(badgeColor)14">\(badgeText)</span>
               </div>
@@ -151,8 +162,15 @@ public enum GestureHarness {
         let analysis = res.analysis
 
         if analysis.detectedKind == .path, let p = analysis.fits.path {
-            let rawStr = p.rawPoints.map { String(format: "%.1f,%.1f", pad + $0.x * (w - pad * 2), pad + $0.y * (h - pad * 2)) }.joined(separator: " ")
-            let smoothStr = p.sampledPoints.map { String(format: "%.1f,%.1f", pad + $0.x * (w - pad * 2), pad + $0.y * (h - pad * 2)) }.joined(separator: " ")
+            // Draw both traces with the same physical scale on each axis.
+            let aspect = p.padAspectRatio ?? 1
+            let height = min(h - 2 * pad, (w - 2 * pad) / aspect)
+            let width = height * aspect
+            func coordinates(_ x: Double, _ y: Double) -> String {
+                String(format: "%.1f,%.1f", w / 2 + (x - 0.5) * width, h / 2 + (y - 0.5) * height)
+            }
+            let rawStr = p.rawPoints.map { coordinates($0.x, $0.y) }.joined(separator: " ")
+            let smoothStr = p.sampledPoints.map { coordinates($0.x, $0.y) }.joined(separator: " ")
             return """
             <svg viewBox="0 0 \(Int(w)) \(Int(h))" width="100%" height="112">
               <polyline fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="1.4" stroke-dasharray="3 2" points="\(rawStr)" />
@@ -288,16 +306,18 @@ public enum GestureHarness {
         }
     }
 
+    /// The detector must separate the taper from 200 ms of noisy rest.
+    /// The expected end time comes from the authored motion.
     private static func makePinchScaleGesture(durationMs: Double) -> [TrackpadFrame] {
-        let count = 44
-        return (0..<count).map { i in
-            let u = Double(i) / Double(count - 1)
-            let tMs = u * durationMs
+        stride(from: 0.0, through: durationMs + 200, by: 8).map { tMs in
+            let u = min(1, tMs / durationMs)
             let eased = CurveMath.evalCubicBezier(x: u, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
             let r = 0.09 * (1.0 + 0.75 * eased)
+            let phase = 2 * Double.pi * 8 * tMs / 1000
+            let x = 0.0002 * cos(phase), y = 0.0002 * sin(phase)
             return TrackpadFrame(tMs: tMs, touches: [
-                TouchSample(id: 10, tMs: tMs, x: 0.50 - r, y: 0.50),
-                TouchSample(id: 11, tMs: tMs, x: 0.50 + r, y: 0.50)
+                TouchSample(id: 10, tMs: tMs, x: 0.50 - r + x, y: 0.50 + y),
+                TouchSample(id: 11, tMs: tMs, x: 0.50 + r + y, y: 0.50 - x)
             ])
         }
     }

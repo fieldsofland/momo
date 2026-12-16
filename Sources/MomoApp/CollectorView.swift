@@ -133,7 +133,7 @@ public final class CollectorState: ObservableObject {
             let relTouches = frame.touches.map { t in
                 TouchSample(id: t.id, tMs: relMs, x: t.x, y: t.y, vx: t.vx, vy: t.vy, size: t.size, state: t.state)
             }
-            currentFrames.append(TrackpadFrame(tMs: relMs, touches: relTouches))
+            currentFrames.append(TrackpadFrame(tMs: relMs, touches: relTouches, padAspectRatio: frame.padAspectRatio))
             activeTouches = relTouches
             liveElapsedMs = relMs
 

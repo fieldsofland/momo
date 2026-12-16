@@ -107,6 +107,9 @@ public final class MCPServer: @unchecked Sendable {
             let ctxStr = (args["context"] as? String ?? "card").lowercased()
             let ctx = StageContext(rawValue: ctxStr) ?? .card
             let timeScale = (args["timeScale"] as? Double) ?? 1.0
+            guard timeScale > 0, timeScale <= MotionAnalyzer.maximumTimeScale else {
+                return toolResult(id: id, text: "timeScale must be a positive number no greater than \(Int(MotionAnalyzer.maximumTimeScale))", isError: true)
+            }
             do {
                 let analysis = try recordHandler(ctx, timeScale)
                 let encoder = JSONEncoder()
@@ -161,14 +164,18 @@ public final class MCPServer: @unchecked Sendable {
             }
             let ctx = (args["context"] as? String).flatMap { StageContext(rawValue: $0.lowercased()) }
             let timeScale = (args["timeScale"] as? Double) ?? 1.0
+            guard timeScale > 0, timeScale <= MotionAnalyzer.maximumTimeScale else {
+                return toolResult(id: id, text: "timeScale must be a positive number no greater than \(Int(MotionAnalyzer.maximumTimeScale))", isError: true)
+            }
             guard let analysis = MotionAnalyzer.analyze(frames: frames, preferredContext: ctx, timeScale: timeScale) else {
                 return toolResult(id: id, text: "Not enough touch samples to analyze motion", isError: true)
             }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = (try? encoder.encode(analysis)) ?? Data()
-            let str = String(data: data, encoding: .utf8) ?? "{}"
-            return toolResult(id: id, text: str, isError: false)
+            guard let data = try? encoder.encode(analysis) else {
+                return toolResult(id: id, text: "Could not encode the motion analysis", isError: true)
+            }
+            return toolResult(id: id, text: String(decoding: data, as: UTF8.self), isError: false)
 
         default:
             return toolResult(id: id, text: "Unknown tool: \(name)", isError: true)
@@ -206,6 +213,8 @@ public final class MCPServer: @unchecked Sendable {
                         ],
                         "timeScale": [
                             "type": "number",
+                            "maximum": MotionAnalyzer.maximumTimeScale,
+                            "exclusiveMinimum": 0,
                             "description": "Optional duration multiplier (e.g. 0.5 for half duration, 1.0 for exact real-time performance)."
                         ]
                     ]
@@ -246,14 +255,16 @@ public final class MCPServer: @unchecked Sendable {
                     "properties": [
                         "frames": [
                             "type": "array",
-                            "description": "Array of TrackpadFrame objects with tMs and touches."
+                            "description": "Frames contain tMs and touches (id, tMs, x, y, vx, vy, size, state). Coordinates are normalized per axis. Set padAspectRatio on frames to the sensor width divided by height. Without it geometry uses square units."
                         ],
                         "context": [
                             "type": "string",
                             "enum": ["card", "sheet", "modal", "list", "canvas", "path"]
                         ],
                         "timeScale": [
-                            "type": "number"
+                            "type": "number",
+                            "maximum": MotionAnalyzer.maximumTimeScale,
+                            "exclusiveMinimum": 0
                         ]
                     ],
                     "required": ["frames"]

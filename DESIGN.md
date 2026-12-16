@@ -20,7 +20,10 @@ After refining a gesture, Momo shows what that motion *actually feels like* righ
 ## 3. Good Curves Over Raw Noise
 - Raw human fingers introduce 6–10 Hz tremor and capacitive lift-off spikes.
 - Curves are never blindly least-squares fitted into ugly, broken Béziers (brick-wall landings, mid-curve stalls, or accidental micro-overshoots).
-- Momo prioritizes **tangential, predictable easing families** (`Ease Out`, `Ease In-Out`, `Ease In`, and intentional `Overshoot Out`), clearly separates **2D spatial paths** from **1D timing curves**, distinguishes **floor bounces** (`0 -> 1 -> 0.7 -> 1`) from **springs** (`> 5.5%` overshoot) and **monotonic easing**, and smooths 2D trajectories while faithfully preserving the designer's velocity profile.
+- Preserve the speed peak of a decisive ease and the quiet start of an anticipation. Bézier time must always move forward.
+- A floor bounce accelerates into contact. A spring overshoots and settles. Keep timed positions when a fitted curve would erase a pause, soften an impact or invent a rebound.
+- Measure angles and distances using the trackpad’s physical proportions when available. A circle should stay round in the preview and the export. Older captures without dimensions keep their original square coordinates.
+- Keep a shared pan, zoom and turn on one layer even when the motions start at different times. When two fingers repeat a stroke with a delay, preserve both layers, including each stroke’s windup, overshoot and settle.
 
 ## 4. Hardware-Crafted Restraint
 - Styled like a real MacBook Pro trackpad: chamfered anodized aluminum bezel, fine procedural micro-grain noise texture, recessed etched glass, and finishes matching Apple hardware (Space Gray, Space Black, Midnight, Starlight, Silver).

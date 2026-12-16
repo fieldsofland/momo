@@ -22,6 +22,8 @@ public enum FingerPalette {
 ///    Bouncing card for Bounce, Rotating dial for Rotation, Scaling frame for Scale, Stacked layers for Multi-Object).
 public struct TrackpadCanvasView: View {
     @ObservedObject var state: MomoState
+    @State private var playbackPath: (id: String, evaluator: PathEvaluator)?
+    @State private var springPlayback: (start: TimeInterval, durationMs: Double)?
 
     public init(state: MomoState) {
         self.state = state
@@ -64,6 +66,26 @@ public struct TrackpadCanvasView: View {
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onChange(of: state.currentAnalysis?.id, initial: true) { _, _ in
+                springPlayback = nil
+                guard let take = state.currentAnalysis, take.detectedKind == .path, let path = take.fits.path else {
+                    playbackPath = nil
+                    return
+                }
+                playbackPath = (take.id, path.evaluator)
+            }
+            .onChange(of: state.currentAnalysis?.selectedModel) { _, _ in springPlayback = nil }
+            .onChange(of: state.currentAnalysis?.timing.scaledDurationMs) { _, _ in springPlayback = nil }
+            .onChange(of: state.replayProgress) { _, progress in
+                // Start with the HUD clock. A real spring can keep moving past finger lift.
+                if progress == 0 { springPlayback = nil }
+                guard progress > 0, springPlayback == nil, let take = state.currentAnalysis,
+                      take.detectedKind == .spring, take.selectedModel == .spring else { return }
+                let capturedMs = take.timing.scaledDurationMs
+                let elapsed = progress * max(0.22, capturedMs / 1000)
+                springPlayback = (ProcessInfo.processInfo.systemUptime - elapsed,
+                                  take.fits.spring.playbackDurationMs(capturedMs: capturedMs))
+            }
             .gesture(
                 DragGesture(minimumDistance: 2)
                     .onChanged { value in
@@ -88,10 +110,13 @@ public struct TrackpadCanvasView: View {
         let padBottom: CGFloat = 44
         let uw = max(1, size.width - padX * 2)
         let uh = max(1, size.height - padTop - padBottom)
-        return CGPoint(
-            x: padX + CGFloat(x) * uw,
-            y: padTop + CGFloat(y) * uh
-        )
+        if state.phase == .confirmed, let aspect = state.currentAnalysis?.timing.padAspectRatio {
+            let height = min(uh, uw / aspect)
+            let width = height * aspect
+            return CGPoint(x: size.width / 2 + (x - 0.5) * width,
+                           y: padTop + uh / 2 + (y - 0.5) * height)
+        }
+        return CGPoint(x: padX + x * uw, y: padTop + y * uh)
     }
 
     private func smoothstep(_ e0: Double, _ e1: Double, _ x: Double) -> Double {
@@ -319,6 +344,22 @@ public struct TrackpadCanvasView: View {
         let bloomScale: Double = finish.isLightFinish ? 0.55 : 1.0
 
         if analysis.detectedKind == .path, let pathFit = analysis.fits.path,
+           sweep >= 0.99, let first = pathFit.cubicSegments.first {
+            var guide = Path()
+            guide.move(to: mapPadPoint(x: first.p0x, y: first.p0y, size: size))
+            for segment in pathFit.cubicSegments {
+                guide.addCurve(
+                    to: mapPadPoint(x: segment.p3x, y: segment.p3y, size: size),
+                    control1: mapPadPoint(x: segment.c1x, y: segment.c1y, size: size),
+                    control2: mapPadPoint(x: segment.c2x, y: segment.c2y, size: size)
+                )
+            }
+            ctx.stroke(guide, with: .color(finish.settledCurveInk.opacity(settledAlpha)),
+                       style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+            return
+        }
+
+        if analysis.detectedKind == .path, let pathFit = analysis.fits.path,
            pathFit.sampledPoints.count >= 2, pathFit.rawPoints.count == pathFit.sampledPoints.count {
             let rawCG = pathFit.rawPoints.map { mapPadPoint(x: $0.x, y: $0.y, size: size) }
             let fitCG = pathFit.sampledPoints.map { mapPadPoint(x: $0.x, y: $0.y, size: size) }
@@ -415,15 +456,12 @@ public struct TrackpadCanvasView: View {
         let w = max(1, size.width - padX * 2)
         let h = max(1, size.height - padTop - padBot)
 
-        let count = max(2, analysis.rawCurve.count)
-        var rawVals: [Double] = []
-        var fitVals: [Double] = []
-        for i in 0..<count {
-            let pt = analysis.rawCurve[i]
-            rawVals.append(pt.value)
-            fitVals.append(evalValue(analysis: analysis, t: pt.t))
-        }
-        let allV = rawVals + fitVals + [0.0, 1.0]
+        let count = analysis.rawCurve.count
+        guard count >= 2 else { return }
+        let rawVals = analysis.rawCurve.map(\.value)
+        let fitVals = analysis.rawCurve.map { evalValue(analysis: analysis, t: $0.t) }
+        let keyframes = playbackKeyframes(for: analysis)
+        let allV = rawVals + fitVals + keyframes.map(\.value) + [0.0, 1.0]
         let minV = (allV.min() ?? 0.0) - 0.04
         let maxV = max(minV + 0.2, (allV.max() ?? 1.0) + 0.04)
         let spanV = max(0.2, maxV - minV)
@@ -434,8 +472,9 @@ public struct TrackpadCanvasView: View {
 
         if sweep >= 0.99 {
             var guide = Path()
-            for i in 0..<count {
-                let p = pt(t: analysis.rawCurve[i].t, v: fitVals[i])
+            let times = keyframes.isEmpty ? analysis.rawCurve.map(\.t) : keyframes.map(\.t)
+            for (i, time) in times.enumerated() {
+                let p = pt(t: time, v: evalValue(analysis: analysis, t: time))
                 if i == 0 { guide.move(to: p) } else { guide.addLine(to: p) }
             }
             ctx.stroke(
@@ -488,21 +527,17 @@ public struct TrackpadCanvasView: View {
 
     @ViewBuilder
     private func contextualSpecimen(analysis: MotionAnalysis, size: CGSize, finish: MacBookFinish) -> some View {
-        let t = state.replayProgress
+        // The HUD clock reserves 220 ms even for shorter gestures. Let short
+        // specimens finish in their captured time and hold for the remaining ticks.
+        let duration = max(1, analysis.timing.scaledDurationMs)
+        let t = min(1, state.replayProgress * max(220, duration) / duration)
 
         switch analysis.detectedKind {
         case .path:
-            // Floating Mini Modal gliding along your EXACT smoothed 2D loop / arc with captured velocity!
-            if let pathFit = analysis.fits.path, pathFit.sampledPoints.count >= 2 {
-                let pts = pathFit.sampledPoints
-                let fIdx = t * Double(pts.count - 1)
-                let i0 = min(pts.count - 1, max(0, Int(floor(fIdx))))
-                let i1 = min(pts.count - 1, i0 + 1)
-                let frac = fIdx - Double(i0)
-                let nx = pts[i0].x + (pts[i1].x - pts[i0].x) * frac
-                let ny = pts[i0].y + (pts[i1].y - pts[i0].y) * frac
-                let pos = mapPadPoint(x: nx, y: ny, size: size)
-                let vx = pts[i1].x - pts[i0].x
+            let evaluator = playbackPath?.id == analysis.id ? playbackPath?.evaluator : analysis.fits.path?.evaluator
+            if let evaluator, let point = evaluator.point(at: t) {
+                let pos = mapPadPoint(x: point.x, y: point.y, size: size)
+                let vx = (evaluator.point(at: t + 1.0 / 63)?.x ?? point.x) - point.x
                 let subtleTilt = max(-10.0, min(10.0, vx * 120.0))
 
                 miniModalCard(finish: finish)
@@ -519,15 +554,19 @@ public struct TrackpadCanvasView: View {
                 .offset(x: xOff, y: -4)
 
         case .spring:
-            // Modal Sheet springing smoothly up into place with physical overshoot
-            let val = evalValue(analysis: analysis, t: t)
+            let clock = analysis.selectedModel == .spring ? springPlayback : nil
+            let val = clock.map { playback in
+                let elapsedMs = (ProcessInfo.processInfo.systemUptime - playback.start) * 1000
+                let phase = elapsedMs.truncatingRemainder(dividingBy: playback.durationMs + 550)
+                return phase >= playback.durationMs ? 1.0 : analysis.fits.spring.value(atMs: phase)
+            } ?? evalValue(analysis: analysis, t: t)
             let yOff = (1.0 - val) * 48.0 - 4.0
             miniSheetCard(finish: finish)
                 .offset(y: yOff)
 
         case .bounce:
             let val = evalValue(analysis: analysis, t: t)
-            if analysis.fits.bounce.isFloorBounce {
+            if analysis.selectedModel == .bounce && analysis.fits.bounce.isFloorBounce {
                 // Tactile bouncing card dropping onto a crisp floor line with bounded impact squash
                 let floorY: CGFloat = 34
                 let dropHeight: CGFloat = 78
@@ -549,7 +588,7 @@ public struct TrackpadCanvasView: View {
                 }
             } else {
                 // Multi-phase keyframe curve (e.g. overshoot + hold + drop): dynamic vertical bounds, zero clipping/squash
-                let kfVals = analysis.fits.bounce.keyframes.map(\.value) + [0.0, 1.0]
+                let kfVals = playbackKeyframes(for: analysis).map(\.value) + analysis.rawCurve.map(\.value) + [0.0, 1.0]
                 let lo = kfVals.min() ?? 0.0
                 let hi = max(lo + 0.2, kfVals.max() ?? 1.0)
                 let norm = (val - lo) / (hi - lo)
@@ -561,44 +600,34 @@ public struct TrackpadCanvasView: View {
                     .offset(y: yOff)
             }
 
-        case .rotation:
-            // Rotating card pivoting cleanly around the normalized 2-finger midpoint
-            if let tf = analysis.fits.transform, !tf.sampled.isEmpty {
-                let idx = min(tf.sampled.count - 1, max(0, Int(round(t * Double(tf.sampled.count - 1)))))
-                let rot = tf.sampled[idx].rotationDeg
-                miniDialCard(finish: finish, angleDeg: rot)
-                    .offset(y: -4)
-            }
-
-        case .scale:
-            // Scaling frame expanding/contracting around the midpoint
-            if let tf = analysis.fits.transform, !tf.sampled.isEmpty {
-                let idx = min(tf.sampled.count - 1, max(0, Int(round(t * Double(tf.sampled.count - 1)))))
-                let sc = max(0.45, min(1.85, tf.sampled[idx].scale))
-                miniModalCard(finish: finish)
-                    .scaleEffect(sc)
-                    .offset(y: -4)
-            }
-
-        case .transform:
-            // Combined Pinch Scale + Rotation specimen
-            if let tf = analysis.fits.transform, !tf.sampled.isEmpty {
-                let idx = min(tf.sampled.count - 1, max(0, Int(round(t * Double(tf.sampled.count - 1)))))
-                let kf = tf.sampled[idx]
-                miniDialCard(finish: finish, angleDeg: kf.rotationDeg)
-                    .scaleEffect(max(0.45, min(1.85, kf.scale)))
-                    .offset(y: -4)
+        case .rotation, .scale, .transform:
+            if let tf = analysis.fits.transform {
+                let frame = tf.sample(at: t)
+                let anchor = UnitPoint(x: tf.anchorX, y: tf.anchorY)
+                let isScale = analysis.detectedKind == .scale
+                let unitHeight = isScale ? 44.0 : 56.0
+                let unitWidth = analysis.timing.padAspectRatio.map { $0 * unitHeight } ?? (isScale ? 68.0 : 56.0)
+                Group {
+                    if isScale {
+                        miniModalCard(finish: finish)
+                    } else {
+                        miniDialCard(finish: finish)
+                    }
+                }
+                .scaleEffect(frame.scale, anchor: anchor)
+                .rotationEffect(.degrees(frame.rotationDeg), anchor: anchor)
+                .offset(x: frame.x * unitWidth, y: frame.y * unitHeight - 4)
             }
 
         case .multi:
             // Synchronized stacked cards cascading in with exact finger-drum stagger timing
             if let multi = analysis.fits.multi, !multi.tracks.isEmpty {
-                let totalMs = max(1.0, analysis.timing.scaledDurationMs)
-                let nowMs = t * totalMs
+                let trackEndMs = multi.tracks.map { $0.onsetMs + $0.durationMs }.max() ?? 0
+                let nowMs = t * max(analysis.timing.scaledDurationMs, trackEndMs)
                 VStack(spacing: 6) {
                     ForEach(Array(multi.tracks.prefix(4).enumerated()), id: \.offset) { idx, tr in
                         let localT = max(0.0, min(1.0, (nowMs - tr.onsetMs) / max(1.0, tr.durationMs)))
-                        let eased = CurveMath.evalCubicBezier(x: localT, x1: tr.bezier.x1, y1: tr.bezier.y1, x2: tr.bezier.x2, y2: tr.bezier.y2)
+                        let progress = trackProgress(tr, at: localT, analysis: analysis)
                         HStack(spacing: 6) {
                             Circle()
                                 .fill(FingerPalette.color(for: idx))
@@ -615,7 +644,7 @@ public struct TrackpadCanvasView: View {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .strokeBorder(finish.subtleBorder, lineWidth: 0.8)
                         )
-                        .offset(x: (eased - 0.5) * 64)
+                        .offset(x: (progress - 0.5) * 64)
                     }
                 }
                 .offset(y: -4)
@@ -671,7 +700,7 @@ public struct TrackpadCanvasView: View {
             .shadow(color: Color.black.opacity(0.24), radius: 10, x: 0, y: 5)
     }
 
-    private func miniDialCard(finish: MacBookFinish, angleDeg: Double) -> some View {
+    private func miniDialCard(finish: MacBookFinish) -> some View {
         RoundedRectangle(cornerRadius: 11, style: .continuous)
             .fill(specimenFill(finish: finish))
             .overlay(
@@ -688,7 +717,6 @@ public struct TrackpadCanvasView: View {
                 }
             )
             .frame(width: 56, height: 56)
-            .rotationEffect(.degrees(angleDeg))
             .shadow(color: Color.black.opacity(0.24), radius: 8, x: 0, y: 4)
     }
 
@@ -698,20 +726,39 @@ public struct TrackpadCanvasView: View {
             : Color.white.opacity(0.14)
     }
 
+    private func trackProgress(_ track: FingerTrackSummary, at time: Double, analysis: MotionAnalysis) -> Double {
+        analysis.selectedModel == .bezier ? track.bezier.value(at: time)
+            : track.specimenProgress(at: time, padAspectRatio: analysis.timing.padAspectRatio)
+    }
+
+    private func playbackKeyframes(for analysis: MotionAnalysis) -> [Keyframe1D] {
+        switch analysis.selectedModel {
+        case .bounce where analysis.detectedKind == .bounce && analysis.fits.bounce.isFloorBounce:
+            return analysis.fits.bounce.keyframes
+        case .bounce, .keyframes:
+            return analysis.fits.keyframes
+        default:
+            return []
+        }
+    }
+
     private func evalValue(analysis: MotionAnalysis, t: Double) -> Double {
         switch analysis.selectedModel {
         case .bezier:
-            let b = analysis.fits.bezier
-            return CurveMath.evalCubicBezier(x: t, x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2)
+            return analysis.fits.bezier.value(at: t)
         case .spring:
-            let s = analysis.fits.spring
-            return CurveMath.evalSpring(tSec: t * (analysis.timing.scaledDurationMs / 1000.0), mass: s.mass, stiffness: s.stiffness, damping: s.damping, initialVelocity: s.initialVelocity)
+            return analysis.fits.spring.value(atMs: t * analysis.timing.scaledDurationMs)
         case .bounce, .keyframes:
-            return CurveMath.evalKeyframes1D(t: t, keyframes: analysis.fits.bounce.keyframes)
+            return CurveMath.evalKeyframes1D(t: t, keyframes: playbackKeyframes(for: analysis))
         case .raw:
-            guard !analysis.rawCurve.isEmpty else { return t }
-            let idx = min(analysis.rawCurve.count - 1, max(0, Int(round(t * Double(analysis.rawCurve.count - 1)))))
-            return analysis.rawCurve[idx].value
+            let points = analysis.rawCurve
+            guard let last = points.last else { return t }
+            guard let upper = points.firstIndex(where: { $0.t >= t }) else { return last.value }
+            let b = points[upper]
+            guard upper > 0 else { return b.value }
+            let a = points[upper - 1]
+            let fraction = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0
+            return a.value + (b.value - a.value) * fraction
         }
     }
 }

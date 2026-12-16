@@ -48,8 +48,11 @@ func printUsage() {
       motionpad show <id>
           Print the saved JSON for a take ID.
 
-      motionpad harness [--html <output.html>]
-          Run the noisy-gesture curve classification & smoothing harness (and optionally export a visual HTML report).
+      motionpad collect [--dir ./dataset]
+          Open the Dev Dataset Collector window to rapidly record labeled raw trackpad captures.
+
+      motionpad harness [--dataset ./dataset] [--html <output.html>]
+          Run the curve classification & smoothing harness (synthetic or against your real captured dataset).
     """
     FileHandle.standardError.write((usage + "\n").data(using: .utf8)!)
 }
@@ -148,6 +151,16 @@ func runMCPMode(executablePath: String) {
     server.runStdio()
 }
 
+@MainActor
+func runCollectorApp(directory: URL) -> Int32 {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let controller = CollectorController(directory: directory)
+    controller.show()
+    app.run()
+    return 0
+}
+
 // MARK: - Main Entrypoint
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -191,14 +204,28 @@ case "show":
         exit(1)
     }
 
+case "collect":
+    let dirPath = parseOption("--dir", in: args) ?? FileManager.default.currentDirectoryPath + "/dataset"
+    let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+    let code = MainActor.assumeIsolated {
+        runCollectorApp(directory: dirURL)
+    }
+    exit(code)
+
 case "harness":
-    let results = GestureHarness.runAll()
+    let results: [HarnessCaseResult]
+    if let datasetPath = parseOption("--dataset", in: args) {
+        results = GestureHarness.runDataset(directory: URL(fileURLWithPath: datasetPath, isDirectory: true))
+    } else {
+        results = GestureHarness.runAll()
+    }
     var failed = 0
     for r in results {
         let tag = r.passed ? "PASS" : "FAIL"
         if !r.passed { failed += 1 }
         print("[\(tag)] \(r.name) -> \(r.actualKind.displayTitle)  \(r.analysis.promptReference)")
     }
+    print("Summary: \(results.count - failed) / \(results.count) passing")
     if let htmlPath = parseOption("--html", in: args) {
         let html = GestureHarness.renderHTMLReport(results: results)
         try? html.write(toFile: htmlPath, atomically: true, encoding: .utf8)

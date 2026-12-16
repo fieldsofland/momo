@@ -189,8 +189,8 @@ final class PresetEditorAndMCPTests: XCTestCase {
         XCTAssertEqual(analysis.promptReference, "[motion: Ease Out cubic-bezier(0.22, 1.00, 0.36, 1.00) 320ms | id:custom_x]")
         XCTAssertEqual(analysis.snippets.css, "transition: transform 320ms cubic-bezier(0.22, 1.00, 0.36, 1.00);")
 
-        let silk = PresetStore.builtInPresets.first { $0.name == "Silk In-Out" }!.toAnalysis()
-        XCTAssertTrue(silk.promptReference.contains("Ease In-Out"))
+        let quad = PresetStore.builtInPresets.first { $0.name == "Quad 75" }!.toAnalysis()
+        XCTAssertTrue(quad.promptReference.contains("Ease In-Out"))
     }
 
     // MARK: - Store
@@ -226,7 +226,7 @@ final class PresetEditorAndMCPTests: XCTestCase {
         XCTAssertThrowsError(try store.upsert(.easing(id: a.id, name: "b", points: swiftOut, durationMs: 200))) {
             XCTAssertEqual($0 as? PresetStoreError, .nameInUse("b"))
         }
-        XCTAssertThrowsError(try store.upsert(.easing(id: "preset_swift_out", name: "X", points: swiftOut, durationMs: 200)))
+        XCTAssertThrowsError(try store.upsert(.easing(id: "preset_in_instant", name: "X", points: swiftOut, durationMs: 200)))
         XCTAssertThrowsError(try store.upsert(.easing(name: "  ", points: swiftOut, durationMs: 200))) {
             XCTAssertEqual($0 as? PresetStoreError, .emptyName)
         }
@@ -240,7 +240,7 @@ final class PresetEditorAndMCPTests: XCTestCase {
         XCTAssertEqual(try store.delete(idOrName: "b").name, "B")
         XCTAssertTrue(store.loadUserPresets().isEmpty)
         XCTAssertThrowsError(try store.delete(idOrName: "B")) { XCTAssertEqual($0 as? PresetStoreError, .notFound("B")) }
-        XCTAssertThrowsError(try store.delete(idOrName: "Swift Out")) { XCTAssertEqual($0 as? PresetStoreError, .builtIn("Swift Out")) }
+        XCTAssertThrowsError(try store.delete(idOrName: "In Instant")) { XCTAssertEqual($0 as? PresetStoreError, .builtIn("In Instant")) }
     }
 
     func testUnreadableFileIsNeverOverwritten() throws {
@@ -440,7 +440,7 @@ final class PresetEditorAndMCPTests: XCTestCase {
         _ = try callJSON("delete_preset", ["name": "sheet out"])
         XCTAssertTrue(store.loadUserPresets().isEmpty)
         XCTAssertTrue(try call("delete_preset", ["name": "Sheet Out"]).isError)
-        XCTAssertTrue(try call("delete_preset", ["name": "Swift Out"]).isError)
+        XCTAssertTrue(try call("delete_preset", ["name": "In Instant"]).isError)
         XCTAssertTrue(try call("delete_preset").isError)
     }
 }

@@ -287,77 +287,120 @@ public struct PresetStore: Sendable {
 
     public static let builtInPresets: [MotionPreset] = [
         MotionPreset(
-            id: "preset_swift_out",
-            name: "Swift Out",
+            id: "preset_in_instant",
+            name: "In Instant",
             family: "Ease Out",
             model: .bezier,
-            durationMs: 280,
-            bezier: BezierFit(x1: 0.22, y1: 1.00, x2: 0.36, y2: 1.00, rmse: 0, rSquared: 1.0),
+            durationMs: 250,
+            bezier: BezierFit(x1: 0.09, y1: 0.70, x2: 0.33, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
         MotionPreset(
-            id: "preset_smooth_out",
-            name: "Smooth Out",
+            id: "preset_in_snappy",
+            name: "In Snappy",
             family: "Ease Out",
             model: .bezier,
-            durationMs: 340,
-            bezier: BezierFit(x1: 0.25, y1: 1.00, x2: 0.50, y2: 1.00, rmse: 0, rSquared: 1.0),
+            durationMs: 200,
+            bezier: BezierFit(x1: 0.10, y1: 0.00, x2: 0.00, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
         MotionPreset(
-            id: "preset_silk_inout",
-            name: "Silk In-Out",
+            id: "preset_in_default",
+            name: "In Default",
+            family: "Ease Out",
+            model: .bezier,
+            durationMs: 300,
+            bezier: BezierFit(x1: 0.40, y1: 0.00, x2: 0.00, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
+            isBuiltIn: true
+        ),
+        MotionPreset(
+            id: "preset_in_smooth",
+            name: "In Smooth",
+            family: "Ease Out",
+            model: .bezier,
+            durationMs: 400,
+            bezier: BezierFit(x1: 0.60, y1: 0.00, x2: 0.00, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
+            isBuiltIn: true
+        ),
+        MotionPreset(
+            id: "preset_in_extreme",
+            name: "In Extreme",
+            family: "Ease Out",
+            model: .bezier,
+            durationMs: 300,
+            bezier: BezierFit(x1: 0.04, y1: 0.74, x2: 0.00, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
+            isBuiltIn: true
+        ),
+        MotionPreset(
+            id: "preset_quad_75",
+            name: "Quad 75",
             family: "Ease In-Out",
             model: .bezier,
-            durationMs: 420,
-            bezier: BezierFit(x1: 0.65, y1: 0.00, x2: 0.35, y2: 1.00, family: "Ease In-Out", rmse: 0, rSquared: 1.0),
+            durationMs: 350,
+            bezier: BezierFit(x1: 0.75, y1: 0.00, x2: 0.25, y2: 1.00, family: "Ease In-Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
         MotionPreset(
-            id: "preset_exit_in",
-            name: "Exit In",
+            id: "preset_quad_60",
+            name: "Quad 60",
+            family: "Ease In-Out",
+            model: .bezier,
+            durationMs: 300,
+            bezier: BezierFit(x1: 0.60, y1: 0.00, x2: 0.30, y2: 1.00, family: "Ease In-Out", rmse: 0, rSquared: 1.0),
+            isBuiltIn: true
+        ),
+        MotionPreset(
+            id: "preset_quad_90",
+            name: "Quad 90",
+            family: "Ease In-Out",
+            model: .bezier,
+            durationMs: 400,
+            bezier: BezierFit(x1: 0.90, y1: 0.00, x2: 0.10, y2: 1.00, family: "Ease In-Out", rmse: 0, rSquared: 1.0),
+            isBuiltIn: true
+        ),
+        MotionPreset(
+            id: "preset_out_instant",
+            name: "Out Instant",
             family: "Ease In",
             model: .bezier,
-            durationMs: 220,
-            bezier: BezierFit(x1: 0.55, y1: 0.00, x2: 0.85, y2: 0.15, family: "Ease In", rmse: 0, rSquared: 1.0),
+            durationMs: 250,
+            bezier: BezierFit(x1: 0.67, y1: 0.00, x2: 0.91, y2: 0.30, family: "Ease In", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
         MotionPreset(
-            id: "preset_crisp_spring",
-            name: "Crisp Spring",
-            family: "Spring",
-            model: .spring,
-            durationMs: 400,
-            spring: SpringFit(
-                mass: 1.0,
-                stiffness: 380,
-                damping: 29,
-                initialVelocity: 0,
-                dampingRatio: 29.0 / (2.0 * sqrt(380.0)),
-                response: (2.0 * Double.pi) / sqrt(380.0),
-                bounce: 1.0 - 29.0 / (2.0 * sqrt(380.0)),
-                rmse: 0,
-                rSquared: 1.0
-            ),
+            id: "preset_out_extreme",
+            name: "Out Extreme",
+            family: "Ease In",
+            model: .bezier,
+            durationMs: 300,
+            bezier: BezierFit(x1: 1.00, y1: 0.00, x2: 0.96, y2: 0.26, family: "Ease In", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
         MotionPreset(
-            id: "preset_soft_bounce",
-            name: "Soft Bounce",
-            family: "Spring",
-            model: .spring,
-            durationMs: 520,
-            spring: SpringFit(
-                mass: 1.0,
-                stiffness: 280,
-                damping: 17.5,
-                initialVelocity: 0,
-                dampingRatio: 17.5 / (2.0 * sqrt(280.0)),
-                response: (2.0 * Double.pi) / sqrt(280.0),
-                bounce: 1.0 - 17.5 / (2.0 * sqrt(280.0)),
-                rmse: 0,
-                rSquared: 1.0
-            ),
+            id: "preset_slingshot",
+            name: "Slingshot",
+            family: "Fast-Slow-Fast",
+            model: .bezier,
+            durationMs: 600,
+            bezier: BezierFit(x1: 0.00, y1: 0.70, x2: 1.00, y2: 0.30, family: "Fast-Slow-Fast", rmse: 0, rSquared: 1.0),
+            isBuiltIn: true
+        ),
+        MotionPreset(
+            id: "preset_slingshot_strong",
+            name: "Slingshot Strong",
+            family: "Fast-Slow-Fast",
+            model: .bezier,
+            durationMs: 650,
+            bezier: BezierFit(x1: 0.00, y1: 0.85, x2: 1.00, y2: 0.16, family: "Fast-Slow-Fast", rmse: 0, rSquared: 1.0),
+            isBuiltIn: true
+        ),
+        MotionPreset(
+            id: "preset_slingshot_mild",
+            name: "Slingshot Mild",
+            family: "Fast-Slow-Fast",
+            model: .bezier,
+            durationMs: 500,
+            bezier: BezierFit(x1: 0.18, y1: 0.56, x2: 0.82, y2: 0.43, family: "Fast-Slow-Fast", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         )
     ]

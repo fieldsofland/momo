@@ -1,0 +1,585 @@
+import Foundation
+import AppKit
+import SwiftUI
+import MotionPadCore
+
+public enum HUDPhase: Equatable {
+    case standby       // Tiny anodized pill waiting in the corner (~0% idle CPU)
+    case armed         // Pure MacBook trackpad ready for finger touch
+    case recording     // Live capture on trackpad glass
+    case confirmed     // Brief clean replay + "Pasted" confirmation (Space to Redo, auto-collapses after push-to-talk)
+    case menu          // Clean Presets & settings drawer (opened via double-tap hotkey or clicking pill)
+}
+
+public enum MotionCurves {
+    /// Emil Kowalski-inspired crisp, fluid morph spring (fast, zero mushy wobble)
+    public static let morphSpring = Animation.spring(response: 0.30, dampingFraction: 0.84)
+    public static let hoverSpring = Animation.spring(response: 0.24, dampingFraction: 0.86)
+    public static let contentReveal = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.18)
+    public static let contentExit = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.10)
+}
+
+public struct RecordedTake: Identifiable {
+    public let id: String
+    public let index: Int
+    public let frames: [TrackpadFrame]
+    public var analysis: MotionAnalysis
+    public let isPreset: Bool
+}
+
+@MainActor
+public final class MotionPadState: ObservableObject {
+    @Published public var phase: HUDPhase = .armed
+    @Published public var isHandsFreeLocked: Bool = false
+    @Published public var isPushToTalkHeld: Bool = false
+    @Published public var isAccessibilityGranted: Bool = HotkeyAndGestureGuard.isAccessibilityGranted
+    @Published public var isHardwareTrackpadActive: Bool = false
+    @Published public var hotkeyChoice: HotkeyChoice = HotkeyChoice.loadSaved()
+    @Published public var finish: MacBookFinish = MacBookFinish.detectDefault()
+    @Published public var anchor: ScreenAnchor = ScreenAnchor.loadSaved()
+    @Published public var isHoveringPill: Bool = false
+
+    public var visibleCardSize: CGSize {
+        switch phase {
+        case .standby:
+            return CGSize(width: isHoveringPill ? 142 : 108, height: 28)
+        case .armed, .recording, .confirmed:
+            return CGSize(width: 356, height: 234)
+        case .menu:
+            return CGSize(width: 272, height: 286)
+        }
+    }
+
+    public func setAnchor(_ newAnchor: ScreenAnchor) {
+        anchor = newAnchor
+        newAnchor.save()
+    }
+
+    // Live capture state
+    @Published public var activeTouches: [TouchSample] = []
+    @Published public var liveTrails: [Int: [TouchSample]] = [:]
+    @Published public var liveElapsedMs: Double = 0
+    @Published public var waitingForFingerLift: Bool = false
+
+    // Latest analysis & presets
+    @Published public var lastTake: RecordedTake? = nil
+    @Published public var presets: [MotionPreset] = PresetStore().allPresets()
+    @Published public var activePresetId: String? = nil
+    @Published public var statusLine: String = ""
+    @Published public var didAutoPaste: Bool = false
+
+    // Replay & magic-morph animation clocks (0..1)
+    @Published public var replayProgress: Double = 0
+    @Published public var refineMorphProgress: Double = 0
+    @Published public var specimenRevealProgress: Double = 0
+
+    public let isOneShotCapture: Bool
+    public var onCommit: ((MotionAnalysis) -> Void)?
+    public var onPasteJSONIntoActiveApp: ((MotionAnalysis, _ collapseAfter: Bool) -> Bool)?
+    public var onHotkeyChanged: ((HotkeyChoice) -> Void)?
+    public var onCancel: (() -> Void)?
+    public var onSuppressionChanged: ((Bool) -> Void)?
+
+    private let capture = TrackpadCapture()
+    private let presetStore = PresetStore()
+    private var currentTakeFrames: [TrackpadFrame] = []
+    private var recordingStartMs: Double? = nil
+    private var hadAnyTouchesInTake: Bool = false
+    private var latestTouchesWereEmpty: Bool = true
+    private var armedReadyWallTime: TimeInterval = 0
+    private var triggeredViaPushToTalk: Bool = false
+    private var finishTimer: Timer? = nil
+    private var replayTimer: Timer? = nil
+    private var autoCollapseTask: Task<Void, Never>? = nil
+    private var replayEpoch: TimeInterval = ProcessInfo.processInfo.systemUptime
+
+    public var currentAnalysis: MotionAnalysis? {
+        lastTake?.analysis
+    }
+
+    public init(
+        oneShot: Bool,
+        initialContext: StageContext = .card,
+        startInStandby: Bool = false
+    ) {
+        self.isOneShotCapture = oneShot
+        _ = initialContext
+        self.phase = startInStandby ? .standby : .armed
+
+        capture.onFrame = { [weak self] frame in
+            Task { @MainActor [weak self] in
+                self?.ingestFrame(frame)
+            }
+        }
+    }
+
+    public func startHardwareCapture() {
+        syncHardwareAndTimersForPhase()
+        updateSystemSuppression()
+    }
+
+    public func stopHardwareCapture() {
+        autoCollapseTask?.cancel()
+        finishTimer?.invalidate()
+        finishTimer = nil
+        stopReplayClock()
+        capture.stop()
+        isHardwareTrackpadActive = false
+        onSuppressionChanged?(false)
+    }
+
+    public func refreshAccessibilityStatus() {
+        isAccessibilityGranted = HotkeyAndGestureGuard.isAccessibilityGranted
+    }
+
+    public func selectFinish(_ newFinish: MacBookFinish) {
+        finish = newFinish
+        newFinish.save()
+    }
+
+    public func selectHotkey(_ choice: HotkeyChoice) {
+        hotkeyChoice = choice
+        onHotkeyChanged?(choice)
+    }
+
+    // MARK: - Trigger, Menu & Lock Controls
+
+    public func beginPushToTalk() {
+        autoCollapseTask?.cancel()
+        isPushToTalkHeld = true
+        triggeredViaPushToTalk = true
+        armForNewTake(requireCleanRelease: false)
+    }
+
+    public func endPushToTalk() {
+        isPushToTalkHeld = false
+        guard !isHandsFreeLocked else { return }
+        if phase == .recording && hadAnyTouchesInTake {
+            finalizeCurrentTake(autoPasteImmediately: !isOneShotCapture)
+        } else if phase == .armed {
+            phase = isOneShotCapture ? .armed : .standby
+            syncHardwareAndTimersForPhase()
+            updateSystemSuppression()
+        }
+    }
+
+    public func openMenu() {
+        autoCollapseTask?.cancel()
+        finishTimer?.invalidate()
+        finishTimer = nil
+        isHandsFreeLocked = false
+        isPushToTalkHeld = false
+        phase = .menu
+        syncHardwareAndTimersForPhase()
+        updateSystemSuppression()
+    }
+
+    public func setHandsFreeLock(_ locked: Bool) {
+        autoCollapseTask?.cancel()
+        isHandsFreeLocked = locked
+        if locked {
+            triggeredViaPushToTalk = true
+            armForNewTake(requireCleanRelease: true)
+        } else {
+            if phase == .recording && hadAnyTouchesInTake {
+                finalizeCurrentTake(autoPasteImmediately: !isOneShotCapture)
+            } else {
+                phase = isOneShotCapture ? .armed : .standby
+                syncHardwareAndTimersForPhase()
+                updateSystemSuppression()
+            }
+        }
+    }
+
+    public func armForNewTake(requireCleanRelease: Bool = true) {
+        autoCollapseTask?.cancel()
+        finishTimer?.invalidate()
+        finishTimer = nil
+        currentTakeFrames.removeAll(keepingCapacity: true)
+        activeTouches = []
+        liveTrails = [:]
+        activePresetId = nil
+        recordingStartMs = nil
+        hadAnyTouchesInTake = false
+        liveElapsedMs = 0
+        didAutoPaste = false
+
+        waitingForFingerLift = requireCleanRelease && !latestTouchesWereEmpty
+        armedReadyWallTime = ProcessInfo.processInfo.systemUptime + (requireCleanRelease ? 0.14 : 0.02)
+
+        phase = .armed
+        syncHardwareAndTimersForPhase()
+        updateSystemSuppression()
+    }
+
+    public func handleEscape() {
+        autoCollapseTask?.cancel()
+        isHandsFreeLocked = false
+        isPushToTalkHeld = false
+        finishTimer?.invalidate()
+        finishTimer = nil
+        onSuppressionChanged?(false)
+
+        if isOneShotCapture {
+            onCancel?()
+        } else {
+            phase = .standby
+            syncHardwareAndTimersForPhase()
+        }
+    }
+
+    public func enterStandby() {
+        autoCollapseTask?.cancel()
+        isHandsFreeLocked = false
+        isPushToTalkHeld = false
+        finishTimer?.invalidate()
+        finishTimer = nil
+        phase = .standby
+        syncHardwareAndTimersForPhase()
+        updateSystemSuppression()
+    }
+
+    // MARK: - Pointer Fallback Inside Trackpad
+
+    public func injectPointerDrag(normalizedPoint: CGPoint, isEnded: Bool) {
+        if phase == .standby || phase == .confirmed || phase == .menu {
+            triggeredViaPushToTalk = false
+            armForNewTake(requireCleanRelease: false)
+        }
+        waitingForFingerLift = false
+        armedReadyWallTime = 0
+        if isEnded {
+            capture.injectSyntheticFrame(touches: [])
+        } else {
+            let sample = TouchSample(
+                id: 999,
+                tMs: ProcessInfo.processInfo.systemUptime * 1000.0,
+                x: Double(normalizedPoint.x),
+                y: Double(normalizedPoint.y),
+                vx: 0,
+                vy: 0,
+                size: 1.0,
+                state: 5
+            )
+            capture.injectSyntheticFrame(touches: [sample])
+        }
+    }
+
+    // MARK: - Presets (Click -> Instant Preview + Paste JSON!)
+
+    public func pickAndPastePreset(_ preset: MotionPreset) {
+        autoCollapseTask?.cancel()
+        finishTimer?.invalidate()
+        finishTimer = nil
+
+        let analysis = preset.toAnalysis(context: .card)
+        lastTake = RecordedTake(id: preset.id, index: (lastTake?.index ?? 0) + 1, frames: [], analysis: analysis, isPreset: true)
+        activePresetId = preset.id
+
+        if isOneShotCapture {
+            onSuppressionChanged?(false)
+            onCommit?(analysis)
+            return
+        }
+
+        let pasted = onPasteJSONIntoActiveApp?(analysis, true) ?? false
+        didAutoPaste = pasted
+        statusLine = pasted ? "\(preset.name) / Pasted" : "\(preset.name) / Copied JSON"
+        phase = .confirmed
+        resetReplayClock()
+        syncHardwareAndTimersForPhase()
+        scheduleCollapse(after: 1.15)
+    }
+
+    public func saveLastTakeAsPreset() {
+        guard let take = lastTake, !take.isPreset else { return }
+        let analysis = take.analysis
+        let userCount = presetStore.loadUserPresets().count + 1
+        let familyLabel = primaryLabel(for: analysis)
+        let name = "\(familyLabel) \(userCount)"
+        let preset = MotionPreset(
+            id: "preset_\(analysis.id)",
+            name: name,
+            family: familyLabel,
+            model: analysis.selectedModel == .spring ? .spring : .bezier,
+            durationMs: round(analysis.timing.scaledDurationMs),
+            bezier: analysis.fits.bezier,
+            spring: analysis.fits.spring,
+            isBuiltIn: false
+        )
+        try? presetStore.saveUserPreset(preset)
+        presets = presetStore.allPresets()
+        statusLine = "Saved \(name)"
+    }
+
+    public func deleteUserPreset(_ preset: MotionPreset) {
+        guard !preset.isBuiltIn else { return }
+        try? presetStore.deleteUserPreset(id: preset.id)
+        presets = presetStore.allPresets()
+    }
+
+    // MARK: - Frame Ingestion
+
+    private func ingestFrame(_ frame: TrackpadFrame) {
+        latestTouchesWereEmpty = frame.touches.isEmpty
+        guard phase == .armed || phase == .recording else { return }
+
+        if phase == .armed && waitingForFingerLift {
+            if frame.touches.isEmpty {
+                waitingForFingerLift = false
+                armedReadyWallTime = ProcessInfo.processInfo.systemUptime + 0.12
+            }
+            return
+        }
+
+        if phase == .armed && ProcessInfo.processInfo.systemUptime < armedReadyWallTime {
+            return
+        }
+
+        if !frame.touches.isEmpty {
+            finishTimer?.invalidate()
+            finishTimer = nil
+
+            if recordingStartMs == nil {
+                recordingStartMs = frame.tMs
+                phase = .recording
+            }
+            hadAnyTouchesInTake = true
+
+            let t0 = recordingStartMs ?? frame.tMs
+            let relMs = max(0.0, frame.tMs - t0)
+            let relTouches = frame.touches.map { t in
+                TouchSample(
+                    id: t.id,
+                    tMs: relMs,
+                    x: t.x,
+                    y: t.y,
+                    vx: t.vx,
+                    vy: t.vy,
+                    size: t.size,
+                    state: t.state
+                )
+            }
+            currentTakeFrames.append(TrackpadFrame(tMs: relMs, touches: relTouches))
+            activeTouches = relTouches
+            liveElapsedMs = relMs
+
+            var updatedTrails = liveTrails
+            for t in relTouches {
+                var arr = updatedTrails[t.id] ?? []
+                arr.append(t)
+                if arr.count > 180 { arr.removeFirst(arr.count - 180) }
+                updatedTrails[t.id] = arr
+            }
+            liveTrails = updatedTrails
+        } else {
+            activeTouches = []
+            guard phase == .recording, hadAnyTouchesInTake else { return }
+
+            if !isPushToTalkHeld {
+                let graceSec = isHandsFreeLocked ? 0.50 : 0.24
+                scheduleAutoFinalize(after: graceSec)
+            }
+        }
+    }
+
+    private func scheduleAutoFinalize(after seconds: TimeInterval) {
+        finishTimer?.invalidate()
+        finishTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.phase == .recording && self.hadAnyTouchesInTake {
+                    self.finalizeCurrentTake(autoPasteImmediately: !self.isOneShotCapture)
+                }
+            }
+        }
+    }
+
+    public func finalizeCurrentTake(autoPasteImmediately: Bool) {
+        finishTimer?.invalidate()
+        finishTimer = nil
+
+        let frames = currentTakeFrames
+        let firstMs = frames.first?.tMs ?? 0
+        let lastMs = frames.last?.tMs ?? 0
+        let spanMs = lastMs - firstMs
+        let tracks = SignalProcessor.extractTracks(from: frames)
+        let maxTravel = tracks.map { tr -> Double in
+            guard let a = tr.samples.first, let b = tr.samples.last else { return 0 }
+            var total = 0.0
+            for i in 1..<tr.samples.count {
+                total += hypot(tr.samples[i].x - tr.samples[i - 1].x, tr.samples[i].y - tr.samples[i - 1].y)
+            }
+            return max(total, hypot(b.x - a.x, b.y - a.y))
+        }.max() ?? 0.0
+
+        let isIntentional = (frames.count >= 6 && spanMs >= 45 && maxTravel >= 0.028) || (tracks.count >= 2 && frames.count >= 5)
+        guard isIntentional else {
+            currentTakeFrames.removeAll(keepingCapacity: true)
+            liveTrails = [:]
+            activeTouches = []
+            recordingStartMs = nil
+            hadAnyTouchesInTake = false
+            liveElapsedMs = 0
+            phase = triggeredViaPushToTalk && !isPushToTalkHeld && !isOneShotCapture ? .standby : .armed
+            syncHardwareAndTimersForPhase()
+            return
+        }
+
+        guard let analysis = MotionAnalyzer.analyze(frames: frames, preferredContext: nil, timeScale: 1.0) else {
+            phase = .armed
+            return
+        }
+
+        let nextIdx = (lastTake?.index ?? 0) + 1
+        lastTake = RecordedTake(id: analysis.id, index: nextIdx, frames: frames, analysis: analysis, isPreset: false)
+        activePresetId = nil
+        isHandsFreeLocked = false
+
+        let store = TakeStore()
+        _ = try? store.save(analysis)
+
+        // Always copy clean 1-line motion chip (never wrecks your prompt!) while full JSON lives in ~/.motionpad/takes/
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(analysis.promptReference, forType: .string)
+
+        if isOneShotCapture {
+            statusLine = "\(primaryLabel(for: analysis)) / \(Int(round(analysis.timing.scaledDurationMs))) ms"
+            phase = .confirmed
+            resetReplayClock()
+            syncHardwareAndTimersForPhase()
+            updateSystemSuppression()
+            return
+        }
+
+        // Wispr Flow behavior: refine -> morph -> copy & auto-paste readable chip straight into focused text box!
+        let label = primaryLabel(for: analysis)
+        let dur = Int(round(analysis.timing.scaledDurationMs))
+        if autoPasteImmediately, let pasted = onPasteJSONIntoActiveApp?(analysis, triggeredViaPushToTalk) {
+            didAutoPaste = pasted
+            statusLine = pasted ? "\(label) / \(dur) ms / Pasted" : "\(label) / \(dur) ms / Copied"
+        } else {
+            didAutoPaste = false
+            statusLine = "\(label) / \(dur) ms / Copied"
+        }
+
+        phase = .confirmed
+        resetReplayClock()
+        syncHardwareAndTimersForPhase()
+        updateSystemSuppression()
+
+        // Let the user watch the magic morph + contextual specimen replay smoothly before folding back to micro-pill
+        if triggeredViaPushToTalk {
+            scheduleCollapse(after: 2.35)
+        }
+    }
+
+    public func commitTake() {
+        guard let analysis = currentAnalysis else { return }
+        if isOneShotCapture {
+            onSuppressionChanged?(false)
+            onCommit?(analysis)
+        } else {
+            _ = onPasteJSONIntoActiveApp?(analysis, true)
+            enterStandby()
+        }
+    }
+
+    public func primaryLabel(for analysis: MotionAnalysis) -> String {
+        switch analysis.detectedKind {
+        case .easing:
+            return analysis.fits.bezier.family
+        case .spring:
+            return "Spring"
+        case .bounce:
+            return "Bounce"
+        case .path:
+            return "Position Path"
+        case .scale:
+            return "Scale"
+        case .rotation:
+            return "Rotation"
+        case .transform:
+            return "Pinch & Rotate"
+        case .multi:
+            return "Multi-Object"
+        }
+    }
+
+    // MARK: - Helpers & Low-CPU Gating
+
+    private func scheduleCollapse(after seconds: TimeInterval) {
+        autoCollapseTask?.cancel()
+        autoCollapseTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if !Task.isCancelled && self.phase == .confirmed {
+                self.enterStandby()
+            }
+        }
+    }
+
+    private func syncHardwareAndTimersForPhase() {
+        switch phase {
+        case .standby, .menu:
+            capture.stop()
+            isHardwareTrackpadActive = false
+            stopReplayClock()
+        case .armed, .recording:
+            if !isHardwareTrackpadActive {
+                isHardwareTrackpadActive = capture.start()
+            }
+            stopReplayClock()
+        case .confirmed:
+            capture.stop()
+            isHardwareTrackpadActive = false
+            startReplayClock()
+        }
+    }
+
+    private func updateSystemSuppression() {
+        let shouldSuppress = (phase == .armed || phase == .recording) && (isPushToTalkHeld || isHandsFreeLocked)
+        onSuppressionChanged?(shouldSuppress)
+    }
+
+    private func startReplayClock() {
+        guard replayTimer == nil else { return }
+        replayEpoch = ProcessInfo.processInfo.systemUptime
+        replayTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickReplayClock()
+            }
+        }
+    }
+
+    private func stopReplayClock() {
+        replayTimer?.invalidate()
+        replayTimer = nil
+    }
+
+    private func resetReplayClock() {
+        replayEpoch = ProcessInfo.processInfo.systemUptime
+        replayProgress = 0
+        refineMorphProgress = 0
+        specimenRevealProgress = 0
+    }
+
+    private func tickReplayClock() {
+        guard phase == .confirmed, let analysis = currentAnalysis else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - replayEpoch
+
+        // Phase 1 (0.0 -> 0.44s): Smooth "magic morph" from raw jagged stroke into clean refined curve/path
+        let rawMorph = min(1.0, max(0.0, elapsed / 0.44))
+        refineMorphProgress = CurveMath.evalCubicBezier(x: rawMorph, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
+
+        // Phase 2 (0.28 -> 0.62s): Contextual visual specimen blooms smoothly in the center
+        let rawReveal = min(1.0, max(0.0, (elapsed - 0.28) / 0.34))
+        specimenRevealProgress = CurveMath.evalCubicBezier(x: rawReveal, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
+
+        // Phase 3 (continuous smooth specimen loop starting cleanly after morph begins settling)
+        let loopElapsed = max(0.0, elapsed - 0.32)
+        let durSec = max(0.22, analysis.timing.scaledDurationMs / 1000.0)
+        let cycleSec = durSec + 0.55
+        let phaseInCycle = loopElapsed.truncatingRemainder(dividingBy: cycleSec)
+        replayProgress = min(1.0, phaseInCycle / durSec)
+    }
+}

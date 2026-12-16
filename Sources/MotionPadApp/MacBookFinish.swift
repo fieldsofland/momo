@@ -1,0 +1,195 @@
+import Foundation
+import SwiftUI
+import AppKit
+
+/// Authentic anodized MacBook aluminum & glass finishes matching Apple hardware.
+public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable {
+    case spaceGray = "space_gray"
+    case spaceBlack = "space_black"
+    case midnight = "midnight"
+    case starlight = "starlight"
+    case silver = "silver"
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .spaceGray: return "Space Gray"
+        case .spaceBlack: return "Space Black"
+        case .midnight: return "Midnight"
+        case .starlight: return "Starlight"
+        case .silver: return "Silver"
+        }
+    }
+
+    public var isLightFinish: Bool {
+        self == .silver || self == .starlight
+    }
+
+    /// Swatch dot color in top bezel
+    public var swatchColor: Color {
+        switch self {
+        case .spaceGray: return Color(red: 0.43, green: 0.45, blue: 0.48)
+        case .spaceBlack: return Color(red: 0.16, green: 0.17, blue: 0.18)
+        case .midnight: return Color(red: 0.16, green: 0.21, blue: 0.29)
+        case .starlight: return Color(red: 0.84, green: 0.81, blue: 0.75)
+        case .silver: return Color(red: 0.85, green: 0.86, blue: 0.88)
+        }
+    }
+
+    /// Outer chamfered anodized aluminum deck gradient
+    public var chassisGradient: [Color] {
+        switch self {
+        case .spaceGray:
+            return [Color(red: 0.30, green: 0.315, blue: 0.335), Color(red: 0.22, green: 0.23, blue: 0.25)]
+        case .spaceBlack:
+            return [Color(red: 0.145, green: 0.15, blue: 0.16), Color(red: 0.095, green: 0.10, blue: 0.11)]
+        case .midnight:
+            return [Color(red: 0.14, green: 0.17, blue: 0.23), Color(red: 0.095, green: 0.12, blue: 0.165)]
+        case .starlight:
+            return [Color(red: 0.84, green: 0.815, blue: 0.775), Color(red: 0.75, green: 0.72, blue: 0.68)]
+        case .silver:
+            return [Color(red: 0.86, green: 0.87, blue: 0.885), Color(red: 0.76, green: 0.775, blue: 0.795)]
+        }
+    }
+
+    /// Recessed matte etched glass trackpad surface gradient
+    public var trackpadGradient: [Color] {
+        switch self {
+        case .spaceGray:
+            return [Color(red: 0.225, green: 0.235, blue: 0.255), Color(red: 0.195, green: 0.205, blue: 0.22)]
+        case .spaceBlack:
+            return [Color(red: 0.105, green: 0.11, blue: 0.118), Color(red: 0.082, green: 0.086, blue: 0.094)]
+        case .midnight:
+            return [Color(red: 0.105, green: 0.13, blue: 0.18), Color(red: 0.08, green: 0.10, blue: 0.14)]
+        case .starlight:
+            return [Color(red: 0.78, green: 0.755, blue: 0.715), Color(red: 0.725, green: 0.70, blue: 0.66)]
+        case .silver:
+            return [Color(red: 0.80, green: 0.81, blue: 0.83), Color(red: 0.745, green: 0.755, blue: 0.775)]
+        }
+    }
+
+    /// Preview stage recessed well background
+    public var stageWellColor: Color {
+        isLightFinish
+            ? Color(red: 0.13, green: 0.14, blue: 0.16).opacity(0.92)
+            : Color(red: 0.055, green: 0.06, blue: 0.07).opacity(0.88)
+    }
+
+    public var primaryInk: Color {
+        isLightFinish ? Color(red: 0.12, green: 0.13, blue: 0.15) : Color.white.opacity(0.92)
+    }
+
+    public var secondaryInk: Color {
+        isLightFinish ? Color(red: 0.24, green: 0.25, blue: 0.28).opacity(0.75) : Color.white.opacity(0.55)
+    }
+
+    public var subtleFill: Color {
+        isLightFinish ? Color.black.opacity(0.08) : Color.white.opacity(0.08)
+    }
+
+    public var subtleBorder: Color {
+        isLightFinish ? Color.black.opacity(0.14) : Color.white.opacity(0.13)
+    }
+
+    public var specularTopHighlight: Color {
+        isLightFinish ? Color.white.opacity(0.65) : Color.white.opacity(0.16)
+    }
+
+    public var padGridLine: Color {
+        isLightFinish ? Color.black.opacity(0.07) : Color.white.opacity(0.055)
+    }
+
+    public var accentColor: Color {
+        Color(red: 0.96, green: 0.46, blue: 0.34)
+    }
+
+    /// Auto-detect sensible default finish for this Mac, falling back to Space Gray / Space Black.
+    public static func detectDefault() -> MacBookFinish {
+        if let saved = loadSaved() {
+            return saved
+        }
+        // Check macOS model identifier via sysctl hw.model
+        var size: size_t = 0
+        sysctlbyname("hw.model", nil, &size, nil, 0)
+        if size > 0 {
+            var buf = [CChar](repeating: 0, count: size)
+            sysctlbyname("hw.model", &buf, &size, nil, 0)
+            let bytes = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            let model = String(decoding: bytes, as: UTF8.self)
+            // M3/M4 Pro & Max MacBook Pros (Mac15,x / Mac16,x) shipped with Space Black; M1/M2 (MacBookPro18,x / Mac14,x) with Space Gray & Silver
+            if model.hasPrefix("Mac15,") || model.hasPrefix("Mac16,") {
+                return .spaceBlack
+            }
+            if model.hasPrefix("MacBookPro18,") || model.hasPrefix("Mac14,") {
+                return .spaceGray
+            }
+        }
+        return .spaceGray
+    }
+
+    public static func loadSaved() -> MacBookFinish? {
+        let url = configURL()
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              let raw = dict["finish"],
+              let choice = MacBookFinish(rawValue: raw) else {
+            return nil
+        }
+        return choice
+    }
+
+    public func save() {
+        let url = Self.configURL()
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var dict: [String: String] = [:]
+        if let data = try? Data(contentsOf: url),
+           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
+            dict = existing
+        }
+        dict["finish"] = rawValue
+        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private static func configURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".motionpad/config.json")
+    }
+}
+
+/// Generates a single cached fine anodized-aluminum noise texture tile at startup (zero per-frame CPU cost).
+public enum MetallicNoiseTexture {
+    public static let tileImage: NSImage = {
+        let size = 128
+        var pixels = [UInt8](repeating: 0, count: size * size * 4)
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        for i in 0..<(size * size) {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let v = UInt8((seed >> 56) & 0xFF)
+            let base = i * 4
+            pixels[base] = v
+            pixels[base + 1] = v
+            pixels[base + 2] = v
+            pixels[base + 3] = 255
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let provider = CGDataProvider(data: Data(pixels) as CFData)!
+        let cg = CGImage(
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: size * 4,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )!
+        return NSImage(cgImage: cg, size: NSSize(width: size, height: size))
+    }()
+}

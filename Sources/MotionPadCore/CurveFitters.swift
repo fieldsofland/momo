@@ -1,0 +1,1243 @@
+import Foundation
+
+public enum CurveMath {
+    /// Evaluate 1D cubic Bezier with endpoints (0,0) and (1,1) at normalized time x in [0,1].
+    public static func evalCubicBezier(x: Double, x1: Double, y1: Double, x2: Double, y2: Double) -> Double {
+        let clampedX = max(0.0, min(1.0, x))
+        if clampedX <= 0 { return 0 }
+        if clampedX >= 1 { return 1 }
+
+        // Solve Bx(u) = clampedX for u in [0, 1] using Newton-Raphson with bisection fallback
+        var u = clampedX
+        for _ in 0..<8 {
+            let bx = bezierCoord(u, p1: x1, p2: x2)
+            let err = bx - clampedX
+            if abs(err) < 1e-6 { break }
+            let d = bezierDeriv(u, p1: x1, p2: x2)
+            if abs(d) < 1e-6 { break }
+            u -= err / d
+            u = max(0.0, min(1.0, u))
+        }
+        if abs(bezierCoord(u, p1: x1, p2: x2) - clampedX) > 1e-4 {
+            var lo = 0.0
+            var hi = 1.0
+            for _ in 0..<24 {
+                let mid = 0.5 * (lo + hi)
+                if bezierCoord(mid, p1: x1, p2: x2) < clampedX {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            u = 0.5 * (lo + hi)
+        }
+        return bezierCoord(u, p1: y1, p2: y2)
+    }
+
+    private static func bezierCoord(_ u: Double, p1: Double, p2: Double) -> Double {
+        let inv = 1.0 - u
+        return 3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
+    }
+
+    private static func bezierDeriv(_ u: Double, p1: Double, p2: Double) -> Double {
+        let inv = 1.0 - u
+        return 3.0 * inv * inv * p1 + 6.0 * inv * u * (p2 - p1) + 3.0 * u * u * (1.0 - p2)
+    }
+
+    /// Analytical damped harmonic oscillator from x(0) = 0 to target = 1 with initial velocity v0 (units/sec).
+    public static func evalSpring(
+        tSec: Double,
+        mass: Double = 1.0,
+        stiffness: Double,
+        damping: Double,
+        initialVelocity: Double = 0.0
+    ) -> Double {
+        let t = max(0.0, tSec)
+        let m = max(0.05, mass)
+        let k = max(1.0, stiffness)
+        let c = max(0.1, damping)
+
+        let omega0 = sqrt(k / m)
+        let zeta = c / (2.0 * sqrt(k * m))
+        // y(t) = x(t) - 1, so y(0) = -1, y'(0) = initialVelocity
+        let y0 = -1.0
+        let v0 = initialVelocity
+
+        let y: Double
+        if zeta < 0.999 {
+            // Underdamped
+            let omegaD = omega0 * sqrt(max(1e-8, 1.0 - zeta * zeta))
+            let decay = exp(-zeta * omega0 * t)
+            let a = y0
+            let b = (v0 + zeta * omega0 * y0) / omegaD
+            y = decay * (a * cos(omegaD * t) + b * sin(omegaD * t))
+        } else if zeta <= 1.001 {
+            // Critically damped
+            let decay = exp(-omega0 * t)
+            let a = y0
+            let b = v0 + omega0 * y0
+            y = decay * (a + b * t)
+        } else {
+            // Overdamped
+            let root = omega0 * sqrt(zeta * zeta - 1.0)
+            let r1 = -omega0 * zeta + root
+            let r2 = -omega0 * zeta - root
+            let c1 = (v0 - r2 * y0) / (r1 - r2)
+            let c2 = y0 - c1
+            y = c1 * exp(r1 * t) + c2 * exp(r2 * t)
+        }
+        return 1.0 + y
+    }
+
+    /// Evaluate piecewise linear keyframes at normalized time t in [0, 1].
+    public static func evalKeyframes1D(t: Double, keyframes: [Keyframe1D]) -> Double {
+        guard !keyframes.isEmpty else { return t }
+        if t <= keyframes.first!.t { return keyframes.first!.value }
+        if t >= keyframes.last!.t { return keyframes.last!.value }
+
+        for i in 0..<(keyframes.count - 1) {
+            let a = keyframes[i]
+            let b = keyframes[i + 1]
+            if t >= a.t && t <= b.t {
+                let span = max(1e-9, b.t - a.t)
+                let f = (t - a.t) / span
+                return a.value + (b.value - a.value) * f
+            }
+        }
+        return keyframes.last!.value
+    }
+
+    /// Nelder-Mead derivative-free optimizer for small parameter spaces (2..4 dims).
+    public static func nelderMead(
+        initial: [Double],
+        step: [Double],
+        maxIterations: Int = 220,
+        tolerance: Double = 1e-6,
+        cost: ([Double]) -> Double
+    ) -> (params: [Double], value: Double) {
+        let n = initial.count
+        var simplex: [[Double]] = [initial]
+        for i in 0..<n {
+            var p = initial
+            p[i] += step[i]
+            simplex.append(p)
+        }
+        var values = simplex.map(cost)
+
+        let alpha = 1.0
+        let gamma = 2.0
+        let rho = 0.5
+        let sigma = 0.5
+
+        for _ in 0..<maxIterations {
+            let order = values.indices.sorted { values[$0] < values[$1] }
+            simplex = order.map { simplex[$0] }
+            values = order.map { values[$0] }
+
+            if abs(values[n] - values[0]) < tolerance {
+                break
+            }
+
+            var centroid = [Double](repeating: 0, count: n)
+            for i in 0..<n {
+                for j in 0..<n {
+                    centroid[j] += simplex[i][j]
+                }
+            }
+            for j in 0..<n { centroid[j] /= Double(n) }
+
+            let xr = (0..<n).map { centroid[$0] + alpha * (centroid[$0] - simplex[n][$0]) }
+            let fr = cost(xr)
+
+            if fr < values[0] {
+                let xe = (0..<n).map { centroid[$0] + gamma * (xr[$0] - centroid[$0]) }
+                let fe = cost(xe)
+                if fe < fr {
+                    simplex[n] = xe
+                    values[n] = fe
+                } else {
+                    simplex[n] = xr
+                    values[n] = fr
+                }
+            } else if fr < values[n - 1] {
+                simplex[n] = xr
+                values[n] = fr
+            } else {
+                let xc: [Double]
+                if fr < values[n] {
+                    xc = (0..<n).map { centroid[$0] + rho * (xr[$0] - centroid[$0]) }
+                } else {
+                    xc = (0..<n).map { centroid[$0] + rho * (simplex[n][$0] - centroid[$0]) }
+                }
+                let fc = cost(xc)
+                if fc < min(fr, values[n]) {
+                    simplex[n] = xc
+                    values[n] = fc
+                } else {
+                    for i in 1...n {
+                        simplex[i] = (0..<n).map { simplex[0][$0] + sigma * (simplex[i][$0] - simplex[0][$0]) }
+                        values[i] = cost(simplex[i])
+                    }
+                }
+            }
+        }
+
+        let bestIdx = values.indices.min { values[$0] < values[$1] } ?? 0
+        return (simplex[bestIdx], values[bestIdx])
+    }
+
+    public static func rSquared(actual: [Double], predicted: [Double]) -> Double {
+        guard actual.count == predicted.count, !actual.isEmpty else { return 0 }
+        let mean = actual.reduce(0, +) / Double(actual.count)
+        var ssTot = 0.0
+        var ssRes = 0.0
+        for i in 0..<actual.count {
+            let d = actual[i] - mean
+            ssTot += d * d
+            let e = actual[i] - predicted[i]
+            ssRes += e * e
+        }
+        if ssTot < 1e-9 { return ssRes < 1e-6 ? 1.0 : 0.0 }
+        return max(0.0, min(1.0, 1.0 - ssRes / ssTot))
+    }
+}
+
+public enum CurveFitters {
+    /// Fit a clean, predictable, tangential CSS cubic-bezier(x1, y1, x2, y2) to a normalized 1D curve.
+    /// Explicitly rejects ugly/non-tangential curves (brick-wall stops, mid-curve stalls, accidental micro-dips)
+    /// by optimizing strictly within curated tangential easing families and picking the cleanest match.
+    public static func fitBezier(to curve: [CurvePoint]) -> BezierFit {
+        let ts = curve.map(\.t)
+        let ys = curve.map(\.value)
+        let rawMax = ys.max() ?? 1.0
+        let rawOvershoot = max(0.0, rawMax - 1.0)
+
+        func evalError(x1: Double, y1: Double, x2: Double, y2: Double) -> Double {
+            var sumSq = 0.0
+            for i in 0..<ts.count {
+                let pred = CurveMath.evalCubicBezier(x: ts[i], x1: x1, y1: y1, x2: x2, y2: y2)
+                let diff = pred - ys[i]
+                sumSq += diff * diff
+            }
+            return sqrt(sumSq / Double(max(1, ts.count)))
+        }
+
+        struct Candidate {
+            let family: String
+            let x1: Double
+            let y1: Double
+            let x2: Double
+            let y2: Double
+            let rmse: Double
+            let priorityBonus: Double
+        }
+
+        var candidates: [Candidate] = []
+
+        // 1. Ease Out (Tangential landing into y2 = 1.0 — crisp, responsive UI standard)
+        do {
+            let res = CurveMath.nelderMead(
+                initial: [0.22, 0.96, 0.36],
+                step: [0.08, 0.08, 0.10],
+                maxIterations: 160,
+                tolerance: 1e-5
+            ) { p in
+                let x1 = max(0.08, min(0.38, p[0]))
+                let y1 = max(0.72, min(1.00, p[1]))
+                let x2 = max(0.18, min(0.62, p[2]))
+                let pen = (abs(p[0] - x1) + abs(p[1] - y1) + abs(p[2] - x2)) * 4.0
+                return evalError(x1: x1, y1: y1, x2: x2, y2: 1.0) + pen
+            }
+            let x1 = max(0.08, min(0.38, res.params[0]))
+            let y1 = max(0.72, min(1.00, res.params[1]))
+            let x2 = max(0.18, min(0.62, res.params[2]))
+            candidates.append(Candidate(
+                family: "Ease Out",
+                x1: x1, y1: y1, x2: x2, y2: 1.0,
+                rmse: evalError(x1: x1, y1: y1, x2: x2, y2: 1.0),
+                priorityBonus: 0.008 // Prefer crisp Ease Out when tied
+            ))
+        }
+
+        // 2. Ease In-Out (Strict tangential start y1 = 0.0 AND tangential landing y2 = 1.0)
+        do {
+            let res = CurveMath.nelderMead(
+                initial: [0.55, 0.45],
+                step: [0.14, 0.14],
+                maxIterations: 160,
+                tolerance: 1e-5
+            ) { p in
+                let x1 = max(0.24, min(0.78, p[0]))
+                let x2 = max(0.22, min(0.76, p[1]))
+                // Avoid extreme stall where x1 + (1 - x2) creates an awkward dead plateau
+                let pen = (abs(p[0] - x1) + abs(p[1] - x2)) * 4.0
+                return evalError(x1: x1, y1: 0.0, x2: x2, y2: 1.0) + pen
+            }
+            let x1 = max(0.24, min(0.78, res.params[0]))
+            let x2 = max(0.22, min(0.76, res.params[1]))
+            candidates.append(Candidate(
+                family: "Ease In-Out",
+                x1: x1, y1: 0.0, x2: x2, y2: 1.0,
+                rmse: evalError(x1: x1, y1: 0.0, x2: x2, y2: 1.0),
+                priorityBonus: 0.006
+            ))
+        }
+
+        // 3. Ease In (Tangential start y1 = 0.0, clean accelerating exit)
+        do {
+            let res = CurveMath.nelderMead(
+                initial: [0.55, 0.85, 0.12],
+                step: [0.12, 0.08, 0.08],
+                maxIterations: 160,
+                tolerance: 1e-5
+            ) { p in
+                let x1 = max(0.32, min(0.78, p[0]))
+                let x2 = max(0.68, min(0.96, p[1]))
+                let y2 = max(0.00, min(0.28, p[2]))
+                let pen = (abs(p[0] - x1) + abs(p[1] - x2) + abs(p[2] - y2)) * 4.0
+                return evalError(x1: x1, y1: 0.0, x2: x2, y2: y2) + pen
+            }
+            let x1 = max(0.32, min(0.78, res.params[0]))
+            let x2 = max(0.68, min(0.96, res.params[1]))
+            let y2 = max(0.00, min(0.28, res.params[2]))
+            candidates.append(Candidate(
+                family: "Ease In",
+                x1: x1, y1: 0.0, x2: x2, y2: y2,
+                rmse: evalError(x1: x1, y1: 0.0, x2: x2, y2: y2),
+                priorityBonus: 0.0
+            ))
+        }
+
+        // 4. Overshoot Out (ONLY eligible when user genuinely overshot >= 6% — prevents noisy accidental overshoot)
+        if rawOvershoot >= 0.06 {
+            let res = CurveMath.nelderMead(
+                initial: [0.30, 1.32, 0.62],
+                step: [0.06, 0.12, 0.08],
+                maxIterations: 160,
+                tolerance: 1e-5
+            ) { p in
+                let x1 = max(0.20, min(0.40, p[0]))
+                let y1 = max(1.12, min(1.52, p[1]))
+                let x2 = max(0.46, min(0.74, p[2]))
+                let pen = (abs(p[0] - x1) + abs(p[1] - y1) + abs(p[2] - x2)) * 4.0
+                return evalError(x1: x1, y1: y1, x2: x2, y2: 1.0) + pen
+            }
+            let x1 = max(0.20, min(0.40, res.params[0]))
+            let y1 = max(1.12, min(1.52, res.params[1]))
+            let x2 = max(0.46, min(0.74, res.params[2]))
+            candidates.append(Candidate(
+                family: "Overshoot Out",
+                x1: x1, y1: y1, x2: x2, y2: 1.0,
+                rmse: evalError(x1: x1, y1: y1, x2: x2, y2: 1.0),
+                priorityBonus: 0.004
+            ))
+        }
+
+        // 5. Clean Linear fallback (only if curve is truly linear)
+        candidates.append(Candidate(
+            family: "Linear",
+            x1: 0.25, y1: 0.25, x2: 0.75, y2: 0.75,
+            rmse: evalError(x1: 0.25, y1: 0.25, x2: 0.75, y2: 0.75),
+            priorityBonus: -0.015 // Only pick Linear if it genuinely beats smooth easing
+        ))
+
+        let winner = candidates.min { ($0.rmse - $0.priorityBonus) < ($1.rmse - $1.priorityBonus) } ?? candidates[0]
+        // Round to clean 2-3 decimal designer values
+        let rx1 = round(winner.x1 * 100.0) / 100.0
+        let ry1 = round(winner.y1 * 100.0) / 100.0
+        let rx2 = round(winner.x2 * 100.0) / 100.0
+        let ry2 = round(winner.y2 * 100.0) / 100.0
+
+        let preds = ts.map { CurveMath.evalCubicBezier(x: $0, x1: rx1, y1: ry1, x2: rx2, y2: ry2) }
+        let rmse = evalError(x1: rx1, y1: ry1, x2: rx2, y2: ry2)
+        let r2 = CurveMath.rSquared(actual: ys, predicted: preds)
+
+        return BezierFit(x1: rx1, y1: ry1, x2: rx2, y2: ry2, family: winner.family, rmse: rmse, rSquared: r2)
+    }
+
+    /// Fit an analytical damped spring to a normalized 1D curve given its real duration in ms.
+    public static func fitSpring(to curve: [CurvePoint], durationMs: Double) -> SpringFit {
+        let durationSec = max(0.08, durationMs / 1000.0)
+        let ts = curve.map { $0.t * durationSec }
+        let ys = curve.map(\.value)
+
+        func objective(_ p: [Double]) -> Double {
+            let stiffness = max(20.0, min(1800.0, p[0]))
+            let damping = max(2.0, min(160.0, p[1]))
+            let v0 = max(-8.0, min(20.0, p[2]))
+            var penalty = 0.0
+            if p[0] < 20 || p[0] > 1800 { penalty += 0.05 * abs(p[0] - stiffness) }
+            if p[1] < 2 || p[1] > 160 { penalty += 0.1 * abs(p[1] - damping) }
+            if p[2] < -8 || p[2] > 20 { penalty += 0.1 * abs(p[2] - v0) }
+
+            var sumSq = 0.0
+            for i in 0..<ts.count {
+                let pred = CurveMath.evalSpring(tSec: ts[i], mass: 1.0, stiffness: stiffness, damping: damping, initialVelocity: v0)
+                let diff = pred - ys[i]
+                sumSq += diff * diff
+            }
+            return sqrt(sumSq / Double(max(1, ts.count))) + penalty
+        }
+
+        // Estimate base omega0 from duration
+        let baseOmega = max(4.0, min(40.0, 5.5 / durationSec))
+        let baseK = baseOmega * baseOmega
+        let baseC = 2.0 * baseOmega
+        let initVelGuess = curve.first.map { max(-4.0, min(14.0, $0.velocity / durationSec)) } ?? 0.0
+
+        let seeds: [[Double]] = [
+            [baseK, baseC * 0.85, 0.0],
+            [baseK * 1.4, baseC * 0.55, initVelGuess * 0.5],
+            [baseK * 0.8, baseC * 0.45, 0.0],
+            [baseK * 1.6, baseC * 1.05, initVelGuess],
+            [260.0, 22.0, 0.0],
+            [420.0, 26.0, 2.0]
+        ]
+
+        var bestParams = seeds[0]
+        var bestCost = Double.infinity
+
+        for seed in seeds {
+            let res = CurveMath.nelderMead(
+                initial: seed,
+                step: [max(25.0, seed[0] * 0.25), max(3.0, seed[1] * 0.25), 1.5],
+                maxIterations: 220,
+                tolerance: 1e-6,
+                cost: objective
+            )
+            if res.value < bestCost {
+                bestCost = res.value
+                bestParams = res.params
+            }
+        }
+
+        let stiffness = max(20.0, min(1800.0, bestParams[0]))
+        let damping = max(2.0, min(160.0, bestParams[1]))
+        let v0 = max(-8.0, min(20.0, bestParams[2]))
+
+        let preds = ts.map { CurveMath.evalSpring(tSec: $0, mass: 1.0, stiffness: stiffness, damping: damping, initialVelocity: v0) }
+        var sumSq = 0.0
+        for i in 0..<ys.count {
+            let d = preds[i] - ys[i]
+            sumSq += d * d
+        }
+        let rmse = sqrt(sumSq / Double(max(1, ys.count)))
+        let r2 = CurveMath.rSquared(actual: ys, predicted: preds)
+
+        let omega0 = sqrt(stiffness)
+        let zeta = damping / (2.0 * omega0)
+        let response = (2.0 * Double.pi) / omega0
+        let bounce = max(-0.5, min(0.85, 1.0 - zeta))
+
+        return SpringFit(
+            mass: 1.0,
+            stiffness: stiffness,
+            damping: damping,
+            initialVelocity: v0,
+            dampingRatio: zeta,
+            response: response,
+            bounce: bounce,
+            rmse: rmse,
+            rSquared: r2
+        )
+    }
+
+    /// Simplify a 1D curve into compact keyframes + CSS linear() string preserving real bounce peaks/valleys
+    /// (both floor bounces 0->1->0.7->1 and overshoot oscillations) while ignoring micro-tremor.
+    public static func fitBounceAndKeyframes(to curve: [CurvePoint], durationMs: Double, tolerance: Double = 0.018) -> BounceFit {
+        guard curve.count >= 2 else {
+            let kfs = [
+                Keyframe1D(t: 0, tMs: 0, value: 0, velocity: 1),
+                Keyframe1D(t: 1, tMs: durationMs, value: 1, velocity: 1)
+            ]
+            return BounceFit(bounceCount: 0, peakOvershoot: 0, keyframes: kfs, cssLinear: "linear(0, 1)", rmse: 0, rSquared: 1)
+        }
+
+        // Prominence-based turning point detection: ignore finger tremor < 4.5% of travel
+        let minProminence = 0.045
+        var extremaIndices: [Int] = [0]
+        var direction = 0 // +1 rising, -1 falling
+        var extremeIdx = 0
+        var extremeVal = curve[0].value
+
+        for i in 1..<curve.count {
+            let v = curve[i].value
+            if direction == 0 {
+                if v - extremeVal >= minProminence {
+                    direction = 1
+                    extremeIdx = i
+                    extremeVal = v
+                } else if extremeVal - v >= minProminence {
+                    direction = -1
+                    extremeIdx = i
+                    extremeVal = v
+                }
+            } else if direction == 1 {
+                if v > extremeVal {
+                    extremeIdx = i
+                    extremeVal = v
+                } else if extremeVal - v >= minProminence {
+                    extremaIndices.append(extremeIdx)
+                    direction = -1
+                    extremeIdx = i
+                    extremeVal = v
+                }
+            } else {
+                if v < extremeVal {
+                    extremeIdx = i
+                    extremeVal = v
+                } else if v - extremeVal >= minProminence {
+                    extremaIndices.append(extremeIdx)
+                    direction = 1
+                    extremeIdx = i
+                    extremeVal = v
+                }
+            }
+        }
+        if extremaIndices.last != curve.count - 1 {
+            extremaIndices.append(curve.count - 1)
+        }
+
+        // Number of true direction reversals (e.g., 0->1->0.7->1 has 2 reversals: peak at 1 and trough at 0.7)
+        let significantReversals = max(0, extremaIndices.count - 2)
+
+        var keptIndices: Set<Int> = Set(extremaIndices)
+        let rdpIndices = rdp1D(points: curve, start: 0, end: curve.count - 1, epsilon: tolerance)
+        for idx in rdpIndices { keptIndices.insert(idx) }
+
+        var sortedIndices = keptIndices.sorted()
+        if sortedIndices.count > 14 {
+            let relaxed = rdp1D(points: curve, start: 0, end: curve.count - 1, epsilon: tolerance * 2.0)
+            sortedIndices = Array(Set(relaxed + extremaIndices)).sorted()
+        }
+
+        let keyframes = sortedIndices.map { idx -> Keyframe1D in
+            let pt = curve[idx]
+            return Keyframe1D(t: pt.t, tMs: pt.t * durationMs, value: pt.value, velocity: pt.velocity)
+        }
+
+        let preds = curve.map { CurveMath.evalKeyframes1D(t: $0.t, keyframes: keyframes) }
+        let ys = curve.map(\.value)
+        var sumSq = 0.0
+        for i in 0..<ys.count {
+            let d = preds[i] - ys[i]
+            sumSq += d * d
+        }
+        let rmse = sqrt(sumSq / Double(max(1, ys.count)))
+        let r2 = CurveMath.rSquared(actual: ys, predicted: preds)
+
+        let maxVal = ys.max() ?? 1.0
+        let peakOvershoot = max(0.0, maxVal - 1.0)
+        let cssStops = keyframes.enumerated().map { idx, kf -> String in
+            if idx == 0 || idx == keyframes.count - 1 {
+                return String(format: "%.2f", kf.value)
+            } else {
+                return String(format: "%.2f %.0f%%", kf.value, kf.t * 100.0)
+            }
+        }.joined(separator: ", ")
+
+        return BounceFit(
+            bounceCount: significantReversals,
+            peakOvershoot: peakOvershoot,
+            keyframes: keyframes,
+            cssLinear: "linear(\(cssStops))",
+            rmse: rmse,
+            rSquared: r2
+        )
+    }
+
+    private static func rdp1D(points: [CurvePoint], start: Int, end: Int, epsilon: Double) -> [Int] {
+        guard end > start + 1 else { return [start, end] }
+        let a = points[start]
+        let b = points[end]
+        var maxDist = 0.0
+        var maxIdx = start
+
+        let dt = b.t - a.t
+        let dv = b.value - a.value
+        let denom = max(1e-9, hypot(dt, dv))
+
+        for i in (start + 1)..<end {
+            let p = points[i]
+            let dist = abs(dv * p.t - dt * p.value + b.t * a.value - b.value * a.t) / denom
+            if dist > maxDist {
+                maxDist = dist
+                maxIdx = i
+            }
+        }
+
+        if maxDist > epsilon {
+            let left = rdp1D(points: points, start: start, end: maxIdx, epsilon: epsilon)
+            let right = rdp1D(points: points, start: maxIdx, end: end, epsilon: epsilon)
+            return Array(left.dropLast()) + right
+        } else {
+            return [start, end]
+        }
+    }
+
+    /// Simplify and smoothly refine a 2D spatial motion path while keeping exact timing & velocity profile intact.
+    public static func fitPath2D(samples: [TouchSample], timeScale: Double = 1.0) -> PathFit {
+        guard let first = samples.first, let last = samples.last, samples.count >= 2 else {
+            let p = PathKeyframe2D(t: 0, tMs: 0, x: 0.5, y: 0.5, dx: 0, dy: 0, speed: 0)
+            return PathFit(arcLength: 0, linearity: 1, maxPerpDeviation: 0, minorSpan: 0, aspect2D: 0, keyframes: [p], sampledPoints: [p], rawPoints: [p])
+        }
+
+        let startT = first.tMs
+        let durationMs = max(1.0, (last.tMs - startT) * timeScale)
+        let rawSpan = max(1.0, last.tMs - startT)
+
+        var arcLength = 0.0
+        for i in 1..<samples.count {
+            arcLength += hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y)
+        }
+        let chord = hypot(last.x - first.x, last.y - first.y)
+        let linearity = arcLength > 1e-6 ? min(1.0, chord / arcLength) : 1.0
+
+        // Compute true 2D PCA principal & minor spread so circles, loops, and arcs are detected cleanly
+        // even when start and end points are close together!
+        let n = Double(samples.count)
+        let meanX = samples.reduce(0.0) { $0 + $1.x } / n
+        let meanY = samples.reduce(0.0) { $0 + $1.y } / n
+        var cxx = 0.0, cyy = 0.0, cxy = 0.0
+        for s in samples {
+            let dx = s.x - meanX
+            let dy = s.y - meanY
+            cxx += dx * dx
+            cyy += dy * dy
+            cxy += dx * dy
+        }
+        let theta = 0.5 * atan2(2.0 * cxy, cxx - cyy)
+        let ux = cos(theta), uy = sin(theta)
+        let vx = -uy, vy = ux
+
+        var minU = Double.infinity, maxU = -Double.infinity
+        var minV = Double.infinity, maxV = -Double.infinity
+        for s in samples {
+            let dx = s.x - meanX
+            let dy = s.y - meanY
+            let pu = dx * ux + dy * uy
+            let pv = dx * vx + dy * vy
+            if pu < minU { minU = pu }
+            if pu > maxU { maxU = pu }
+            if pv < minV { minV = pv }
+            if pv > maxV { maxV = pv }
+        }
+        let span1 = max(0, maxU - minU)
+        let span2 = max(0, maxV - minV)
+        let majorSpan = max(span1, span2)
+        let minorSpan = min(span1, span2)
+        let aspect2D = majorSpan > 1e-5 ? (minorSpan / majorSpan) : 0.0
+
+        var maxPerp = minorSpan * 0.5
+        let dxChord = last.x - first.x
+        let dyChord = last.y - first.y
+        if chord > 1e-5 {
+            var chordPerp = 0.0
+            for s in samples {
+                let perp = abs(dyChord * (s.x - first.x) - dxChord * (s.y - first.y)) / chord
+                if perp > chordPerp { chordPerp = perp }
+            }
+            maxPerp = max(maxPerp, chordPerp)
+        }
+
+        // Resample raw points evenly in time (64 samples)
+        let sampleCount = 64
+        var rawPoints: [PathKeyframe2D] = []
+        rawPoints.reserveCapacity(sampleCount)
+        for i in 0..<sampleCount {
+            let u = Double(i) / Double(sampleCount - 1)
+            let targetMs = startT + u * rawSpan
+            let pos = interpolateSample(samples, atMs: targetMs)
+            rawPoints.append(PathKeyframe2D(
+                t: u,
+                tMs: u * durationMs,
+                x: pos.x,
+                y: pos.y,
+                dx: pos.x - first.x,
+                dy: pos.y - first.y,
+                speed: 0
+            ))
+        }
+
+        // Apply multi-pass endpoint-preserving Gaussian spatial smoothing on (x, y) while keeping exact time parameterization!
+        // This turns shaky hand-drawn circles/arcs into silky Bezier-like 2D paths while preserving exact velocity profile.
+        var smoothX = rawPoints.map(\.x)
+        var smoothY = rawPoints.map(\.y)
+        for _ in 0..<4 {
+            var nextX = smoothX
+            var nextY = smoothY
+            for i in 1..<(sampleCount - 1) {
+                let xm2 = smoothX[max(0, i - 2)]
+                let xm1 = smoothX[i - 1]
+                let x0 = smoothX[i]
+                let xp1 = smoothX[i + 1]
+                let xp2 = smoothX[min(sampleCount - 1, i + 2)]
+                nextX[i] = 0.06 * xm2 + 0.24 * xm1 + 0.40 * x0 + 0.24 * xp1 + 0.06 * xp2
+
+                let ym2 = smoothY[max(0, i - 2)]
+                let ym1 = smoothY[i - 1]
+                let y0 = smoothY[i]
+                let yp1 = smoothY[i + 1]
+                let yp2 = smoothY[min(sampleCount - 1, i + 2)]
+                nextY[i] = 0.06 * ym2 + 0.24 * ym1 + 0.40 * y0 + 0.24 * yp1 + 0.06 * yp2
+            }
+            smoothX = nextX
+            smoothY = nextY
+        }
+
+        let dtSec = max(1e-4, (durationMs / 1000.0) / Double(sampleCount - 1))
+        var smoothedPoints: [PathKeyframe2D] = []
+        smoothedPoints.reserveCapacity(sampleCount)
+        for i in 0..<sampleCount {
+            let prev = max(0, i - 1)
+            let next = min(sampleCount - 1, i + 1)
+            let spanSteps = Double(max(1, next - prev))
+            let spd = hypot(smoothX[next] - smoothX[prev], smoothY[next] - smoothY[prev]) / (spanSteps * dtSec)
+            let u = rawPoints[i].t
+            smoothedPoints.append(PathKeyframe2D(
+                t: u,
+                tMs: u * durationMs,
+                x: smoothX[i],
+                y: smoothY[i],
+                dx: smoothX[i] - smoothX[0],
+                dy: smoothY[i] - smoothY[0],
+                speed: spd
+            ))
+        }
+
+        let keyIdx = rdp2D(points: smoothedPoints, start: 0, end: smoothedPoints.count - 1, epsilon: 0.015)
+        let keyframes = keyIdx.map { smoothedPoints[$0] }
+
+        return PathFit(
+            arcLength: arcLength,
+            linearity: linearity,
+            maxPerpDeviation: maxPerp,
+            minorSpan: minorSpan,
+            aspect2D: aspect2D,
+            keyframes: keyframes,
+            sampledPoints: smoothedPoints,
+            rawPoints: rawPoints
+        )
+    }
+
+    private static func downsamplePath(_ points: [PathKeyframe2D], maxCount: Int) -> [PathKeyframe2D] {
+        guard points.count > maxCount, maxCount >= 2 else { return points }
+        return (0..<maxCount).map { i in
+            let idx = Int(round(Double(i) * Double(points.count - 1) / Double(maxCount - 1)))
+            return points[idx]
+        }
+    }
+
+    private static func rdp2D(points: [PathKeyframe2D], start: Int, end: Int, epsilon: Double) -> [Int] {
+        guard end > start + 1 else { return [start, end] }
+        let a = points[start]
+        let b = points[end]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let len = hypot(dx, dy)
+
+        var maxDist = 0.0
+        var maxIdx = start
+        for i in (start + 1)..<end {
+            let p = points[i]
+            let dist: Double
+            if len < 1e-7 {
+                dist = hypot(p.x - a.x, p.y - a.y)
+            } else {
+                dist = abs(dy * (p.x - a.x) - dx * (p.y - a.y)) / len
+            }
+            if dist > maxDist {
+                maxDist = dist
+                maxIdx = i
+            }
+        }
+
+        if maxDist > epsilon {
+            let left = rdp2D(points: points, start: start, end: maxIdx, epsilon: epsilon)
+            let right = rdp2D(points: points, start: maxIdx, end: end, epsilon: epsilon)
+            return Array(left.dropLast()) + right
+        } else {
+            return [start, end]
+        }
+    }
+
+    /// Extract 2-finger pinch-to-zoom + rotation + translation transform over time.
+    public static func fitTransform2Finger(trackA: [TouchSample], trackB: [TouchSample], timeScale: Double = 1.0) -> TransformFit? {
+        guard let aStart = trackA.first?.tMs, let aEnd = trackA.last?.tMs,
+              let bStart = trackB.first?.tMs, let bEnd = trackB.last?.tMs else {
+            return nil
+        }
+
+        let overlapStart = max(aStart, bStart)
+        let overlapEnd = min(aEnd, bEnd)
+        let overlapMs = overlapEnd - overlapStart
+        guard overlapMs > 25.0 else { return nil }
+
+        let count = 48
+        var distances: [Double] = []
+        var rawAngles: [Double] = []
+        var centroidsX: [Double] = []
+        var centroidsY: [Double] = []
+        var timesNorm: [Double] = []
+
+        for i in 0..<count {
+            let u = Double(i) / Double(count - 1)
+            let tMs = overlapStart + u * overlapMs
+            let pa = interpolateSample(trackA, atMs: tMs)
+            let pb = interpolateSample(trackB, atMs: tMs)
+            let cx = 0.5 * (pa.x + pb.x)
+            let cy = 0.5 * (pa.y + pb.y)
+            let dx = pb.x - pa.x
+            let dy = pb.y - pa.y
+            let dist = max(0.015, hypot(dx, dy))
+            let angle = atan2(dy, dx)
+
+            timesNorm.append(u)
+            distances.append(dist)
+            rawAngles.append(angle)
+            centroidsX.append(cx)
+            centroidsY.append(cy)
+        }
+
+        let baseDist = max(0.02, distances.first ?? 0.1)
+        let scales = distances.map { $0 / baseDist }
+        let unwrapped = SignalProcessor.unwrapAngles(rawAngles)
+        let baseAngle = unwrapped.first ?? 0.0
+        let rotDegs = unwrapped.map { ($0 - baseAngle) * 180.0 / Double.pi }
+        let baseX = centroidsX.first ?? 0.5
+        let baseY = centroidsY.first ?? 0.5
+        let meanX = centroidsX.reduce(0, +) / Double(max(1, centroidsX.count))
+        let meanY = centroidsY.reduce(0, +) / Double(max(1, centroidsY.count))
+
+        // Normalize accidental hand-pivot wobble when rotating/pinching in place
+        let maxCentroidDrift = zip(centroidsX, centroidsY).map { hypot($0 - baseX, $1 - baseY) }.max() ?? 0
+        let suppressMinorDrift = maxCentroidDrift < 0.055
+
+        let scaledDurationMs = overlapMs * timeScale
+        let sampled: [TransformKeyframe] = (0..<count).map { i in
+            TransformKeyframe(
+                t: timesNorm[i],
+                tMs: timesNorm[i] * scaledDurationMs,
+                x: suppressMinorDrift ? 0.0 : (centroidsX[i] - baseX),
+                y: suppressMinorDrift ? 0.0 : (centroidsY[i] - baseY),
+                scale: scales[i],
+                rotationDeg: rotDegs[i]
+            )
+        }
+
+        // Fit scale easing curve if meaningful zoom occurred
+        let endScale = scales.last ?? 1.0
+        let scaleDelta = endScale - 1.0
+        var scaleCurve: BezierFit? = nil
+        if abs(scaleDelta) > 0.06 {
+            let normScales = scales.map { ($0 - 1.0) / scaleDelta }
+            let pts = SignalProcessor.resample1D(timesNorm: timesNorm, values: normScales, count: 48)
+            scaleCurve = fitBezier(to: pts)
+        }
+
+        let totalRot = rotDegs.last ?? 0.0
+        var rotCurve: BezierFit? = nil
+        if abs(totalRot) > 6.0 {
+            let normRots = rotDegs.map { $0 / totalRot }
+            let pts = SignalProcessor.resample1D(timesNorm: timesNorm, values: normRots, count: 48)
+            rotCurve = fitBezier(to: pts)
+        }
+
+        // Pick compact keyframes (8 evenly spaced + extremes)
+        let keyIndices = [0, 6, 12, 18, 24, 30, 36, 42, count - 1]
+        let keyframes = keyIndices.map { sampled[$0] }
+
+        return TransformFit(
+            anchorX: meanX,
+            anchorY: meanY,
+            startScale: scales.first ?? 1.0,
+            endScale: endScale,
+            minScale: scales.min() ?? 1.0,
+            maxScale: scales.max() ?? 1.0,
+            totalRotationDeg: totalRot,
+            translationX: suppressMinorDrift ? 0.0 : ((centroidsX.last ?? baseX) - baseX),
+            translationY: suppressMinorDrift ? 0.0 : ((centroidsY.last ?? baseY) - baseY),
+            scaleCurve: scaleCurve,
+            rotationCurve: rotCurve,
+            keyframes: keyframes,
+            sampled: sampled
+        )
+    }
+
+    private static func interpolateSample(_ samples: [TouchSample], atMs: Double) -> (x: Double, y: Double) {
+        if atMs <= samples.first!.tMs { return (samples.first!.x, samples.first!.y) }
+        if atMs >= samples.last!.tMs { return (samples.last!.x, samples.last!.y) }
+        for i in 0..<(samples.count - 1) {
+            let a = samples[i]
+            let b = samples[i + 1]
+            if atMs >= a.tMs && atMs <= b.tMs {
+                let span = max(1e-6, b.tMs - a.tMs)
+                let f = (atMs - a.tMs) / span
+                return (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+            }
+        }
+        return (samples.last!.x, samples.last!.y)
+    }
+}
+
+public enum MotionAnalyzer {
+    public static func generateShortTakeId() -> String {
+        let chars = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        let suffix = (0..<6).map { _ in chars[Int.random(in: 0..<chars.count)] }
+        return "mp_" + String(suffix)
+    }
+
+    /// Analyze a recorded multi-frame trackpad capture into accurate timing, curves, springs, bounce, path, transforms, and multi-object tracks.
+    public static func analyze(
+        frames: [TrackpadFrame],
+        preferredContext: StageContext? = nil,
+        timeScale: Double = 1.0,
+        id: String = MotionAnalyzer.generateShortTakeId()
+    ) -> MotionAnalysis? {
+        let rawTracks = SignalProcessor.extractTracks(from: frames)
+        guard !rawTracks.isEmpty else { return nil }
+
+        let allTimestamps = frames.map(\.tMs)
+        let measuredHz = SignalProcessor.sampleRateHz(from: allTimestamps)
+
+        // Smooth all tracks
+        let smoothedTracks: [ExtractedTrack] = rawTracks.map { tr in
+            ExtractedTrack(fingerId: tr.fingerId, samples: SignalProcessor.smoothTrack(tr.samples))
+        }
+
+        // Sort tracks by onset timestamp
+        let orderedTracks = smoothedTracks.sorted { ($0.samples.first?.tMs ?? 0) < ($1.samples.first?.tMs ?? 0) }
+        let globalStartMs = orderedTracks.compactMap { $0.samples.first?.tMs }.min() ?? 0
+        let globalEndMs = orderedTracks.compactMap { $0.samples.last?.tMs }.max() ?? globalStartMs + 100
+        let rawDurationMs = max(16.0, globalEndMs - globalStartMs)
+
+        // Primary track (longest travel)
+        let primaryTrack = orderedTracks.max { a, b in
+            trackTravel(a.samples) < trackTravel(b.samples)
+        } ?? orderedTracks[0]
+
+        let trimmedResult = SignalProcessor.trimActiveMotion(primaryTrack.samples)
+        let activeSamples = trimmedResult.trimmed
+        guard activeSamples.count >= 2 else { return nil }
+
+        let activeStartMs = activeSamples.first!.tMs
+        let activeEndMs = activeSamples.last!.tMs
+        let activeDurationMs = max(30.0, activeEndMs - activeStartMs)
+        let scaledDurationMs = activeDurationMs * timeScale
+
+        // Project primary track onto 1D progress curve
+        let (rawCurve, primaryAxis, overshootPct, undershootPct) = projectTo1DCurve(activeSamples)
+
+        // Run all 1D analytical fitters
+        let bezierFit = CurveFitters.fitBezier(to: rawCurve)
+        let springFit = CurveFitters.fitSpring(to: rawCurve, durationMs: scaledDurationMs)
+        let bounceFit = CurveFitters.fitBounceAndKeyframes(to: rawCurve, durationMs: scaledDurationMs)
+        let pathFit = CurveFitters.fitPath2D(samples: activeSamples, timeScale: timeScale)
+
+        // 2-finger transform fit (pinch + rotate + pan)
+        var transformFit: TransformFit? = nil
+        if orderedTracks.count == 2 {
+            transformFit = CurveFitters.fitTransform2Finger(
+                trackA: orderedTracks[0].samples,
+                trackB: orderedTracks[1].samples,
+                timeScale: timeScale
+            )
+        }
+
+        // Multi-object tracks (2+ fingers)
+        var multiFit: MultiObjectFit? = nil
+        if orderedTracks.count >= 2 {
+            let firstOnset = orderedTracks[0].samples.first?.tMs ?? globalStartMs
+            var summaries: [FingerTrackSummary] = []
+            var onsetDelays: [Double] = []
+            for (idx, tr) in orderedTracks.enumerated() {
+                let trim = SignalProcessor.trimActiveMotion(tr.samples).trimmed
+                let t0 = (trim.first?.tMs ?? firstOnset)
+                let t1 = (trim.last?.tMs ?? (t0 + 60))
+                let onset = max(0.0, (t0 - firstOnset) * timeScale)
+                let dur = max(30.0, (t1 - t0) * timeScale)
+                onsetDelays.append(onset)
+                let (c1d, _, _, _) = projectTo1DCurve(trim)
+                let bFit = CurveFitters.fitBezier(to: c1d)
+                let pFit = CurveFitters.fitPath2D(samples: trim, timeScale: timeScale)
+                let dx = (trim.last?.x ?? 0) - (trim.first?.x ?? 0)
+                let dy = (trim.last?.y ?? 0) - (trim.first?.y ?? 0)
+                summaries.append(FingerTrackSummary(
+                    trackIndex: idx,
+                    fingerId: tr.fingerId,
+                    onsetMs: onset,
+                    durationMs: dur,
+                    deltaX: dx,
+                    deltaY: dy,
+                    bezier: bFit,
+                    keyframes: pFit.keyframes,
+                    sampled: pFit.sampledPoints
+                ))
+            }
+            var stepGaps: [Double] = []
+            for i in 1..<onsetDelays.count {
+                stepGaps.append(max(0, onsetDelays[i] - onsetDelays[i - 1]))
+            }
+            let avgStagger = stepGaps.isEmpty ? 0 : stepGaps.reduce(0, +) / Double(stepGaps.count)
+            multiFit = MultiObjectFit(
+                objectCount: summaries.count,
+                staggerDelaysMs: onsetDelays,
+                averageStaggerMs: avgStagger,
+                tracks: summaries
+            )
+        }
+
+        // Compute velocity & settle metrics
+        var peakVel = 0.0
+        var peakVelAt = 0.0
+        for pt in rawCurve {
+            if abs(pt.velocity) > peakVel {
+                peakVel = abs(pt.velocity)
+                peakVelAt = pt.t
+            }
+        }
+        let frontLoaded = peakVelAt < 0.42
+
+        // Settle time: last moment where |value - 1.0| > 0.02
+        var settleT = 1.0
+        for pt in rawCurve.reversed() {
+            if abs(pt.value - 1.0) > 0.025 {
+                settleT = pt.t
+                break
+            }
+        }
+        let settleTimeMs = settleT * scaledDurationMs
+
+        // Classify gesture kind
+        let detectedKind: MotionKind
+        let recommendedModel: FitModel
+        let autoContext: StageContext
+
+        // Classify gesture kind cleanly — 2D spatial geometry FIRST, then 1D bounce vs spring vs easing!
+        if orderedTracks.count >= 3 {
+            detectedKind = .multi
+            recommendedModel = .keyframes
+            autoContext = .list
+        } else if orderedTracks.count == 2, let tf = transformFit {
+            let hasScale = abs(tf.endScale - 1.0) > 0.11 || abs(tf.maxScale - tf.minScale) > 0.15
+            let hasRot = abs(tf.totalRotationDeg) > 12.0
+            if hasScale && hasRot {
+                detectedKind = .transform
+                recommendedModel = .keyframes
+                autoContext = .canvas
+            } else if hasScale {
+                detectedKind = .scale
+                recommendedModel = .keyframes
+                autoContext = .modal
+            } else if hasRot {
+                detectedKind = .rotation
+                recommendedModel = .keyframes
+                autoContext = .canvas
+            } else {
+                detectedKind = .multi
+                recommendedModel = .keyframes
+                autoContext = .list
+            }
+        } else if pathFit.arcLength >= 0.14 && pathFit.minorSpan >= 0.065 && (pathFit.aspect2D >= 0.25 || pathFit.linearity < 0.72) {
+            // Genuine 2D position motion (arcs, circles, up-over-around-down loops, S-paths)
+            detectedKind = .path
+            recommendedModel = .keyframes
+            autoContext = .path
+        } else if overshootPct >= 4.5 && (bounceFit.bounceCount <= 1 || (springFit.rSquared >= 0.90 && springFit.dampingRatio < 0.88)) {
+            // Physical overshoot spring settling back toward target
+            detectedKind = .spring
+            recommendedModel = .spring
+            autoContext = .sheet
+        } else if bounceFit.bounceCount >= 2 {
+            // Floor bounce (0 -> 1 -> 0.65 -> 1) or multi-reversal bounce keyframes
+            detectedKind = .bounce
+            recommendedModel = .bounce
+            autoContext = .card
+        } else {
+            // Clean monotonic 1D gesture -> strictly tangential easing
+            detectedKind = .easing
+            recommendedModel = .bezier
+            autoContext = primaryAxis == "y" ? .sheet : .card
+        }
+
+        let summary = buildSummary(
+            kind: detectedKind,
+            durationMs: scaledDurationMs,
+            frontLoaded: frontLoaded,
+            overshootPct: overshootPct,
+            bounceCount: bounceFit.bounceCount,
+            bezier: bezierFit,
+            spring: springFit,
+            transform: transformFit,
+            multi: multiFit
+        )
+
+        let timing = TimingSummary(
+            durationMs: activeDurationMs,
+            rawDurationMs: rawDurationMs,
+            scaledDurationMs: scaledDurationMs,
+            timeScale: timeScale,
+            sampleRateHz: measuredHz,
+            frameCount: frames.count,
+            trimmedLeadMs: trimmedResult.leadMs,
+            trimmedTailMs: trimmedResult.tailMs
+        )
+
+        let metrics = MotionMetrics(
+            peakVelocity: peakVel,
+            peakVelocityAt: peakVelAt,
+            frontLoaded: frontLoaded,
+            overshootPercent: overshootPct,
+            undershootPercent: undershootPct,
+            reversalCount: bounceFit.bounceCount,
+            settleTimeMs: settleTimeMs,
+            primaryAxis: primaryAxis,
+            summary: summary
+        )
+
+        let fits = MotionFits(
+            bezier: bezierFit,
+            spring: springFit,
+            bounce: bounceFit,
+            keyframes: bounceFit.keyframes,
+            path: pathFit,
+            transform: transformFit,
+            multi: multiFit
+        )
+
+        let chosenContext = preferredContext ?? autoContext
+        let iso = ISO8601DateFormatter().string(from: Date())
+        let snippets = CodeGenerator.generate(
+            kind: detectedKind,
+            model: recommendedModel,
+            timing: timing,
+            fits: fits
+        )
+
+        return MotionAnalysis(
+            id: id,
+            createdAt: iso,
+            detectedKind: detectedKind,
+            recommendedModel: recommendedModel,
+            selectedModel: recommendedModel,
+            context: chosenContext,
+            timing: timing,
+            metrics: metrics,
+            rawCurve: rawCurve,
+            fits: fits,
+            snippets: snippets
+        )
+    }
+
+    private static func trackTravel(_ samples: [TouchSample]) -> Double {
+        guard samples.count >= 2 else { return 0 }
+        var total = 0.0
+        for i in 1..<samples.count {
+            total += hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y)
+        }
+        return total
+    }
+
+    private static func projectTo1DCurve(_ samples: [TouchSample]) -> (curve: [CurvePoint], primaryAxis: String, overshootPct: Double, undershootPct: Double) {
+        let first = samples.first!
+        let last = samples.last!
+        let startT = first.tMs
+        let spanT = max(1.0, last.tMs - startT)
+
+        let dx = last.x - first.x
+        let dy = last.y - first.y
+        let chord = hypot(dx, dy)
+
+        let timesNorm = samples.map { max(0.0, min(1.0, ($0.tMs - startT) / spanT)) }
+        let values: [Double]
+        let axis: String
+
+        if chord > 0.015 {
+            // Project onto net displacement vector so overshoot past target shows as > 1.0
+            let ux = dx / chord
+            let uy = dy / chord
+            values = samples.map { s in
+                let proj = (s.x - first.x) * ux + (s.y - first.y) * uy
+                return proj / chord
+            }
+            axis = abs(dx) >= abs(dy) ? "x" : "y"
+        } else {
+            // Closed loop / out-and-back bounce returning near origin: project along axis of max excursion
+            var maxExcursion = 0.0
+            var peakSample = samples[samples.count / 2]
+            for s in samples {
+                let d = hypot(s.x - first.x, s.y - first.y)
+                if d > maxExcursion {
+                    maxExcursion = d
+                    peakSample = s
+                }
+            }
+            if maxExcursion > 0.01 {
+                let ux = (peakSample.x - first.x) / maxExcursion
+                let uy = (peakSample.y - first.y) / maxExcursion
+                values = samples.map { s in
+                    ((s.x - first.x) * ux + (s.y - first.y) * uy) / maxExcursion
+                }
+                axis = abs(ux) >= abs(uy) ? "x" : "y"
+            } else {
+                values = timesNorm
+                axis = "x"
+            }
+        }
+
+        let resampled = SignalProcessor.resample1D(timesNorm: timesNorm, values: values, count: 64)
+        let maxVal = resampled.map(\.value).max() ?? 1.0
+        let minVal = resampled.map(\.value).min() ?? 0.0
+        let overshootPct = max(0.0, (maxVal - 1.0) * 100.0)
+        let undershootPct = max(0.0, -minVal * 100.0)
+        return (resampled, axis, overshootPct, undershootPct)
+    }
+
+    private static func buildSummary(
+        kind: MotionKind,
+        durationMs: Double,
+        frontLoaded: Bool,
+        overshootPct: Double,
+        bounceCount: Int,
+        bezier: BezierFit,
+        spring: SpringFit,
+        transform: TransformFit?,
+        multi: MultiObjectFit?
+    ) -> String {
+        let durInt = Int(round(durationMs))
+        switch kind {
+        case .easing:
+            let feel = frontLoaded ? "front-loaded ease-out" : "gradual ease-in-out"
+            return "Smooth \(feel) over \(durInt) ms; \(bezier.css) (R2 \(String(format: "%.3f", bezier.rSquared)))."
+        case .spring:
+            return "Spring feel over \(durInt) ms with \(Int(round(overshootPct)))% overshoot; stiffness \(Int(round(spring.stiffness))), damping \(Int(round(spring.damping))) (R2 \(String(format: "%.3f", spring.rSquared)))."
+        case .bounce:
+            return "Bouncing motion over \(durInt) ms with \(bounceCount) reversals and \(Int(round(overshootPct)))% peak overshoot."
+        case .path:
+            return "2D position motion over \(durInt) ms with smoothed spatial curve and preserved velocity."
+        case .scale:
+            if let tf = transform {
+                return String(format: "2-finger scale over %d ms: %.2fx to %.2fx.", durInt, tf.startScale, tf.endScale)
+            }
+            return "2-finger pinch scale over \(durInt) ms."
+        case .rotation:
+            if let tf = transform {
+                return String(format: "2-finger rotation over %d ms: %+.1f deg around midpoint.", durInt, tf.totalRotationDeg)
+            }
+            return "2-finger rotation over \(durInt) ms."
+        case .transform:
+            if let tf = transform {
+                return String(
+                    format: "2-finger transform over %d ms: scale %.2fx to %.2fx, rotation %.1f deg.",
+                    durInt, tf.startScale, tf.endScale, tf.totalRotationDeg
+                )
+            }
+            return "2-finger pinch and rotation over \(durInt) ms."
+        case .multi:
+            if let m = multi {
+                return "Multi-object choreography (\(m.objectCount) fingers) over \(durInt) ms with avg stagger \(Int(round(m.averageStaggerMs))) ms."
+            }
+            return "Multi-finger choreography over \(durInt) ms."
+        }
+    }
+}

@@ -1,0 +1,432 @@
+import Foundation
+import AppKit
+import SwiftUI
+import Combine
+import MotionPadCore
+
+final class FloatingHUDPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Transparent click-through hosting view:
+/// - Only intercepts hits inside the *actual visible morphed pill/card rect*
+/// - Any transparent pixel outside the visible card passes mouse clicks straight through to apps behind it!
+/// - Supports smooth drag-to-reposition along screen edges with spring-snap release!
+final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
+    var visibleRectProvider: (() -> CGRect)?
+    var canStartWindowDrag: (() -> Bool)?
+    var onDragMoved: ((CGPoint) -> Void)?
+    var onDragEnded: ((CGPoint) -> Void)?
+
+    private var isDraggingWindow = false
+    private var dragStartMouseScreen: CGPoint = .zero
+    private var dragStartWindowOrigin: CGPoint = .zero
+    private var lastMouseScreen: CGPoint = .zero
+    private var lastMouseTime: TimeInterval = 0
+    private var dragVelocity: CGPoint = .zero
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let visibleRect = visibleRectProvider?() else {
+            return super.hitTest(point)
+        }
+        // Slight 2pt forgiving hit cushion around the visible capsule/card
+        if visibleRect.insetBy(dx: -2, dy: -2).contains(point) {
+            return super.hitTest(point)
+        }
+        return nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let shouldAllowDrag = canStartWindowDrag?() ?? false
+        if shouldAllowDrag, let win = window {
+            dragStartMouseScreen = NSEvent.mouseLocation
+            dragStartWindowOrigin = win.frame.origin
+            lastMouseScreen = dragStartMouseScreen
+            lastMouseTime = ProcessInfo.processInfo.systemUptime
+            dragVelocity = .zero
+            isDraggingWindow = false
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let shouldAllowDrag = canStartWindowDrag?() ?? false
+        if shouldAllowDrag {
+            let cur = NSEvent.mouseLocation
+            let dx = cur.x - dragStartMouseScreen.x
+            let dy = cur.y - dragStartMouseScreen.y
+            if !isDraggingWindow && hypot(dx, dy) > 5.0 {
+                isDraggingWindow = true
+            }
+            if isDraggingWindow {
+                let now = ProcessInfo.processInfo.systemUptime
+                let dt = max(0.004, now - lastMouseTime)
+                dragVelocity = CGPoint(
+                    x: (cur.x - lastMouseScreen.x) / dt,
+                    y: (cur.y - lastMouseScreen.y) / dt
+                )
+                lastMouseScreen = cur
+                lastMouseTime = now
+                let nextOrigin = CGPoint(
+                    x: dragStartWindowOrigin.x + dx,
+                    y: dragStartWindowOrigin.y + dy
+                )
+                onDragMoved?(nextOrigin)
+                return
+            }
+        }
+        super.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if isDraggingWindow {
+            isDraggingWindow = false
+            onDragEnded?(dragVelocity)
+            return
+        }
+        super.mouseUp(with: event)
+    }
+}
+
+/// Manages the fixed transparent 120Hz morph panel, edge-snapping spring physics,
+/// left-hand Push-to-Talk (`Control + ~`), Double-Tap Presets menu, and Wispr-style auto-paste.
+@MainActor
+public final class HUDController: NSObject {
+    public let state: MotionPadState
+    private let hotkeyGuard = HotkeyAndGestureGuard()
+    private let springSnapper = WindowSpringSnapper()
+
+    private let panelSize = CGSize(width: 416, height: 348)
+    private let shadowInset: CGFloat = 28
+    private let edgePadding: CGFloat = 20
+
+    private var panel: FloatingHUDPanel?
+    private var hostingView: PassthroughHostingView<HUDRootView>?
+    private var localKeyMonitor: Any?
+    private var stateCancellable: AnyCancellable?
+    private var accessCheckTimer: Timer?
+    private var previousApp: NSRunningApplication?
+
+    public init(state: MotionPadState) {
+        self.state = state
+        super.init()
+    }
+
+    public func show() {
+        captureFrontmostAppIfExternal()
+
+        let rootView = HUDRootView(state: state, panelSize: panelSize, shadowInset: shadowInset)
+        let hosting = PassthroughHostingView(rootView: rootView)
+        hosting.translatesAutoresizingMaskIntoConstraints = false
+
+        let visibleFrame = currentScreenVisibleFrame()
+        let origin = state.anchor.panelOrigin(
+            panelSize: panelSize,
+            shadowInset: shadowInset,
+            edgePadding: edgePadding,
+            in: visibleFrame
+        )
+        let frame = CGRect(origin: origin, size: panelSize)
+
+        let panel = FloatingHUDPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = .floating
+        panel.isMovableByWindowBackground = false
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.contentView = hosting
+
+        self.panel = panel
+        self.hostingView = hosting
+
+        hosting.visibleRectProvider = { [weak self] in
+            guard let self else { return .zero }
+            return self.state.anchor.visibleRectInPanel(
+                cardSize: self.state.visibleCardSize,
+                panelSize: self.panelSize,
+                shadowInset: self.shadowInset
+            )
+        }
+
+        // Allow dragging the pill or menu smoothly along screen edges (don't fight trackpad pointer drags while armed/recording)
+        hosting.canStartWindowDrag = { [weak self] in
+            guard let self else { return false }
+            return self.state.phase == .standby || self.state.phase == .menu
+        }
+
+        hosting.onDragMoved = { [weak self] nextOrigin in
+            guard let self, let panel = self.panel else { return }
+            self.springSnapper.stop()
+            panel.setFrameOrigin(nextOrigin)
+            self.updateHUDHitRectForGestureGuard()
+        }
+
+        hosting.onDragEnded = { [weak self] releaseVelocity in
+            self?.snapToNearestEdgeWithSpring(velocity: releaseVelocity)
+        }
+
+        panel.orderFrontRegardless()
+        updateHUDHitRectForGestureGuard()
+        setupWiring()
+        state.startHardwareCapture()
+
+        if !hotkeyGuard.start() {
+            accessCheckTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.state.refreshAccessibilityStatus()
+                    if self.state.isAccessibilityGranted {
+                        _ = self.hotkeyGuard.start()
+                        self.accessCheckTimer?.invalidate()
+                        self.accessCheckTimer = nil
+                    }
+                }
+            }
+        }
+    }
+
+    public func close() {
+        springSnapper.stop()
+        accessCheckTimer?.invalidate()
+        accessCheckTimer = nil
+        if let mon = localKeyMonitor {
+            NSEvent.removeMonitor(mon)
+            localKeyMonitor = nil
+        }
+        hotkeyGuard.stop()
+        state.stopHardwareCapture()
+        panel?.orderOut(nil)
+        panel = nil
+    }
+
+    private func setupWiring() {
+        state.onSuppressionChanged = { [weak self] suppress in
+            self?.hotkeyGuard.setSuppressingSystemGestures(suppress)
+        }
+
+        state.onHotkeyChanged = { [weak self] choice in
+            self?.hotkeyGuard.setHotkey(choice)
+        }
+
+        state.onPasteJSONIntoActiveApp = { [weak self] analysis, collapseAfter in
+            self?.pasteCompactJSONIntoActiveTextBox(analysis, collapseAfter: collapseAfter) ?? false
+        }
+
+        hotkeyGuard.onEvent = { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch event {
+                case .pushToTalkDown:
+                    self.captureFrontmostAppIfExternal()
+                    self.panel?.orderFrontRegardless()
+                    self.state.beginPushToTalk()
+                case .pushToTalkUp:
+                    self.state.endPushToTalk()
+                case .openMenu:
+                    self.captureFrontmostAppIfExternal()
+                    self.panel?.orderFrontRegardless()
+                    self.state.openMenu()
+                    self.panel?.makeKey()
+                    NSApp.activate(ignoringOtherApps: true)
+                case .lockEngaged:
+                    self.captureFrontmostAppIfExternal()
+                    self.panel?.orderFrontRegardless()
+                    self.state.setHandsFreeLock(true)
+                case .lockReleased:
+                    self.state.setHandsFreeLock(false)
+                case .escapePressed:
+                    self.state.handleEscape()
+                }
+            }
+        }
+
+        stateCancellable = state.$phase
+            .combineLatest(state.$anchor)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _ in
+                self?.updateHUDHitRectForGestureGuard()
+            }
+
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handleLocalKey(event) ? nil : event
+        }
+    }
+
+    // MARK: - Smooth Spring Edge Snapping
+
+    private func snapToNearestEdgeWithSpring(velocity: CGPoint) {
+        guard let panel else { return }
+        let visibleFrame = currentScreenVisibleFrame()
+
+        // Find where the visible pill/card currently is on screen
+        let currentVisibleLocal = state.anchor.visibleRectInPanel(
+            cardSize: state.visibleCardSize,
+            panelSize: panelSize,
+            shadowInset: shadowInset
+        )
+        let cardScreenRect = CGRect(
+            x: panel.frame.origin.x + currentVisibleLocal.origin.x,
+            y: panel.frame.origin.y + currentVisibleLocal.origin.y,
+            width: currentVisibleLocal.width,
+            height: currentVisibleLocal.height
+        )
+        // Project slightly ahead using release velocity for natural flick-to-snap feel
+        let projectedCenter = CGPoint(
+            x: cardScreenRect.midX + velocity.x * 0.08,
+            y: cardScreenRect.midY + velocity.y * 0.08
+        )
+
+        let targetAnchor = ScreenAnchor.nearest(to: projectedCenter, in: visibleFrame)
+
+        // If anchor changed, keep the visible card at the EXACT same visual screen spot during the anchor swap
+        // before springing to the new snapped edge!
+        if targetAnchor != state.anchor {
+            let newLocal = targetAnchor.visibleRectInPanel(
+                cardSize: state.visibleCardSize,
+                panelSize: panelSize,
+                shadowInset: shadowInset
+            )
+            let compensatedOrigin = CGPoint(
+                x: cardScreenRect.origin.x - newLocal.origin.x,
+                y: cardScreenRect.origin.y - newLocal.origin.y
+            )
+            state.setAnchor(targetAnchor)
+            panel.setFrameOrigin(compensatedOrigin)
+        }
+
+        let targetOrigin = targetAnchor.panelOrigin(
+            panelSize: panelSize,
+            shadowInset: shadowInset,
+            edgePadding: edgePadding,
+            in: visibleFrame
+        )
+
+        let clampedVel = CGPoint(
+            x: max(-1800, min(1800, velocity.x * 0.45)),
+            y: max(-1800, min(1800, velocity.y * 0.45))
+        )
+
+        springSnapper.animate(
+            from: panel.frame.origin,
+            to: targetOrigin,
+            initialVelocity: clampedVel,
+            stiffness: 340,
+            damping: 30,
+            onUpdate: { [weak self] pt in
+                self?.panel?.setFrameOrigin(pt)
+            },
+            onFinish: { [weak self] in
+                self?.updateHUDHitRectForGestureGuard()
+            }
+        )
+    }
+
+    private func currentScreenVisibleFrame() -> CGRect {
+        let screen = panel?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        return screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private func updateHUDHitRectForGestureGuard() {
+        guard let panel else { return }
+        let local = state.anchor.visibleRectInPanel(
+            cardSize: state.visibleCardSize,
+            panelSize: panelSize,
+            shadowInset: shadowInset
+        )
+        let screenRect = CGRect(
+            x: panel.frame.origin.x + local.origin.x,
+            y: panel.frame.origin.y + local.origin.y,
+            width: local.width,
+            height: local.height
+        )
+        hotkeyGuard.updateHUDWindowFrame(screenRect)
+    }
+
+    private func handleLocalKey(_ event: NSEvent) -> Bool {
+        switch event.keyCode {
+        case 53: // Escape
+            state.handleEscape()
+            return true
+        case 36, 76: // Return
+            if state.phase == .confirmed {
+                state.commitTake()
+                return true
+            } else if state.phase == .recording {
+                state.finalizeCurrentTake(autoPasteImmediately: !state.isOneShotCapture)
+                return true
+            }
+        case 49: // Space -> Redo
+            if state.phase == .confirmed || state.phase == .standby || state.phase == .menu {
+                state.armForNewTake(requireCleanRelease: true)
+                return true
+            } else if state.phase == .recording {
+                state.finalizeCurrentTake(autoPasteImmediately: !state.isOneShotCapture)
+                return true
+            }
+        case 37: // L -> toggle hands-free lock
+            state.setHandsFreeLock(!state.isHandsFreeLocked)
+            return true
+        default:
+            break
+        }
+        return false
+    }
+
+    private func captureFrontmostAppIfExternal() {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return
+        }
+        previousApp = front
+    }
+
+    private func pasteCompactJSONIntoActiveTextBox(_ analysis: MotionAnalysis, collapseAfter: Bool) -> Bool {
+        _ = collapseAfter
+        // Clean, readable single-line motion chip (never wrecks prompts!) with full take ID for MCP `get_take`
+        let chipText = analysis.promptReference
+        let pb = NSPasteboard.general
+        let savedClipboard = pb.string(forType: .string)
+
+        pb.clearContents()
+        pb.setString(chipText, forType: .string)
+
+        guard HotkeyAndGestureGuard.isAccessibilityGranted else {
+            return false
+        }
+
+        if NSApp.isActive, let targetApp = previousApp {
+            targetApp.activate(options: [])
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            let src = CGEventSource(stateID: .hidSystemState)
+            let vKey: CGKeyCode = 9
+            if let down = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: true),
+               let up = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: false) {
+                down.flags = .maskCommand
+                up.flags = .maskCommand
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
+            }
+
+            if let previousText = savedClipboard {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                    if pb.string(forType: .string) == chipText {
+                        pb.clearContents()
+                        pb.setString(previousText, forType: .string)
+                    }
+                }
+            }
+        }
+        return true
+    }
+}

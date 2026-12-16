@@ -1,0 +1,116 @@
+import Foundation
+import CMultitouch
+import MotionPadCore
+
+/// Hardware-backed MacBook multitouch capture with sub-millisecond timing.
+public final class TrackpadCapture: @unchecked Sendable {
+    public var onFrame: (@Sendable (TrackpadFrame) -> Void)?
+
+    private let lock = NSLock()
+    private var isRunning = false
+    private var isHardwareActive = false
+
+    public init() {}
+
+    public var isHardwareAvailable: Bool {
+        mp_mt_is_available()
+    }
+
+    public func start() -> Bool {
+        lock.lock()
+        if isRunning {
+            let active = isHardwareActive
+            lock.unlock()
+            return active
+        }
+        isRunning = true
+        lock.unlock()
+
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let ok = mp_mt_start({ touchesPtr, count, timestamp, _, ctx in
+            guard let ctx else { return }
+            let capture = Unmanaged<TrackpadCapture>.fromOpaque(ctx).takeUnretainedValue()
+            capture.handleHardwareFrame(touchesPtr: touchesPtr, count: Int(count), timestampSec: timestamp)
+        }, selfPtr)
+
+        lock.lock()
+        isHardwareActive = ok
+        lock.unlock()
+        return ok
+    }
+
+    public func stop() {
+        lock.lock()
+        let wasRunning = isRunning
+        isRunning = false
+        isHardwareActive = false
+        lock.unlock()
+
+        if wasRunning {
+            mp_mt_stop()
+        }
+    }
+
+    private func handleHardwareFrame(touchesPtr: UnsafePointer<MPMTTouch>?, count: Int, timestampSec: Double) {
+        let tMs = timestampSec * 1000.0
+        var activeTouches: [TouchSample] = []
+
+        if let ptr = touchesPtr, count > 0 {
+            activeTouches.reserveCapacity(count)
+            for i in 0..<count {
+                let mt = ptr[i]
+                // States: 4 = makeTouch, 5 = touching, 6 = breakTouch
+                if mt.state >= 4 && mt.state <= 6 {
+                    let x = max(0.0, min(1.0, Double(mt.normalizedVector.position.x)))
+                    // Flip Y so 0 = top of trackpad, 1 = bottom (matches screen & UI canvas)
+                    let y = max(0.0, min(1.0, 1.0 - Double(mt.normalizedVector.position.y)))
+                    let vx = Double(mt.normalizedVector.velocity.x)
+                    let vy = -Double(mt.normalizedVector.velocity.y)
+                    let sample = TouchSample(
+                        id: Int(mt.identifier),
+                        tMs: tMs,
+                        x: x,
+                        y: y,
+                        vx: vx,
+                        vy: vy,
+                        size: Double(mt.zTotal),
+                        state: Int(mt.state)
+                    )
+                    activeTouches.append(sample)
+                }
+            }
+        }
+
+        let frame = TrackpadFrame(tMs: tMs, touches: activeTouches)
+        lock.lock()
+        let cb = onFrame
+        lock.unlock()
+        cb?(frame)
+    }
+
+    /// Inject a pointer/synthetic touch sample (used for mouse-drag fallback inside the mini-pad).
+    public func injectSyntheticFrame(touches: [TouchSample]) {
+        let tMs = ProcessInfo.processInfo.systemUptime * 1000.0
+        let stamped = touches.map { t in
+            TouchSample(
+                id: t.id,
+                tMs: tMs,
+                x: max(0.0, min(1.0, t.x)),
+                y: max(0.0, min(1.0, t.y)),
+                vx: t.vx,
+                vy: t.vy,
+                size: t.size,
+                state: t.state
+            )
+        }
+        let frame = TrackpadFrame(tMs: tMs, touches: stamped)
+        lock.lock()
+        let cb = onFrame
+        lock.unlock()
+        cb?(frame)
+    }
+
+    deinit {
+        stop()
+    }
+}

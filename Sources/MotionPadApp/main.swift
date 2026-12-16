@@ -212,6 +212,19 @@ case "collect":
     }
     exit(code)
 
+case "snapshot-ui":
+    let outPath = parseOption("--out", in: args) ?? FileManager.default.currentDirectoryPath + "/ui-snapshots"
+    let dsPath = parseOption("--dataset", in: args)
+    let outURL = URL(fileURLWithPath: outPath, isDirectory: true)
+    let dsURL = dsPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    let specs = MainActor.assumeIsolated {
+        UISnapshotHarness.renderAll(outputDirectory: outURL, datasetDirectory: dsURL)
+    }
+    for s in specs {
+        print("Rendered \(s.filename) — \(s.title)")
+    }
+    exit(0)
+
 case "harness":
     let results: [HarnessCaseResult]
     if let datasetPath = parseOption("--dataset", in: args) {

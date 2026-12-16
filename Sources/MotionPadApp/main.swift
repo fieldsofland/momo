@@ -226,6 +226,15 @@ case "harness":
         print("[\(tag)] \(r.name) -> \(r.actualKind.displayTitle)  \(r.analysis.promptReference)")
     }
     print("Summary: \(results.count - failed) / \(results.count) passing")
+    if let jsonOut = parseOption("--json-out", in: args) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let analyses = results.map(\.analysis)
+        if let data = try? encoder.encode(analyses) {
+            try? data.write(to: URL(fileURLWithPath: jsonOut))
+            print("Wrote analyzed JSON array to \(jsonOut)")
+        }
+    }
     if let htmlPath = parseOption("--html", in: args) {
         let html = GestureHarness.renderHTMLReport(results: results)
         try? html.write(toFile: htmlPath, atomically: true, encoding: .utf8)

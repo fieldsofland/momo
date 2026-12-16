@@ -1,6 +1,7 @@
 import Foundation
 
 public enum CaptureLabel: String, Codable, CaseIterable, Sendable, Identifiable {
+    case freeform = "freeform"
     case easeOut = "ease_out"
     case easeInOut = "ease_in_out"
     case easeIn = "ease_in"
@@ -15,6 +16,7 @@ public enum CaptureLabel: String, Codable, CaseIterable, Sendable, Identifiable 
 
     public var displayTitle: String {
         switch self {
+        case .freeform: return "Freeform"
         case .easeOut: return "Ease Out"
         case .easeInOut: return "Ease In-Out"
         case .easeIn: return "Ease In"
@@ -29,6 +31,7 @@ public enum CaptureLabel: String, Codable, CaseIterable, Sendable, Identifiable 
 
     public var shortcutDigit: String {
         switch self {
+        case .freeform: return "0"
         case .easeOut: return "1"
         case .easeInOut: return "2"
         case .easeIn: return "3"
@@ -43,6 +46,7 @@ public enum CaptureLabel: String, Codable, CaseIterable, Sendable, Identifiable 
 
     public var expectedKind: MotionKind {
         switch self {
+        case .freeform: return .easing
         case .easeOut, .easeInOut, .easeIn: return .easing
         case .spring: return .spring
         case .bounce: return .bounce

@@ -151,7 +151,8 @@ public enum SignalProcessor {
         return withVel
     }
 
-    /// Trim resting lead-in and capacitive lift-off tail while preserving accurate active timing.
+    /// Trim resting lead-in and post-settle tail aggressively using peak-speed-relative thresholds
+    /// so holding a hotkey before/after a crisp swipe doesn't inflate duration or skew easing handles.
     public static func trimActiveMotion(_ samples: [TouchSample]) -> (trimmed: [TouchSample], leadMs: Double, tailMs: Double) {
         guard samples.count >= 6 else {
             return (samples, 0, 0)
@@ -160,30 +161,36 @@ public enum SignalProcessor {
         let first = samples.first!
         let last = samples.last!
 
-        // Compute total path travel to scale thresholds cleanly
         var totalTravel = 0.0
-        for i in 1..<samples.count {
-            totalTravel += hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y)
+        var peakSpeed = 0.0
+        for i in 0..<samples.count {
+            let spd = hypot(samples[i].vx, samples[i].vy)
+            if spd > peakSpeed { peakSpeed = spd }
+            if i > 0 {
+                totalTravel += hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y)
+            }
         }
-        if totalTravel < 0.01 {
+        if totalTravel < 0.01 || peakSpeed < 0.05 {
             return (samples, 0, 0)
         }
 
-        let speedThreshold = max(0.05, totalTravel * 0.08)
-        let distThreshold = max(0.0025, totalTravel * 0.008)
+        // Peak-speed-relative dead-air thresholds (8% of peak speed or 1.2% of total travel)
+        let startSpeedThresh = max(0.08, peakSpeed * 0.07)
+        let endSpeedThresh = max(0.06, peakSpeed * 0.055)
+        let startDistThresh = max(0.004, totalTravel * 0.012)
+        let endDistThresh = max(0.004, totalTravel * 0.012)
 
         var startIdx = 0
         for i in 0..<(samples.count - 3) {
             let speed = hypot(samples[i].vx, samples[i].vy)
             let dist = hypot(samples[i].x - first.x, samples[i].y - first.y)
-            if speed >= speedThreshold || dist >= distThreshold {
+            if speed >= startSpeedThresh || dist >= startDistThresh {
                 startIdx = max(0, i - 1)
                 break
             }
         }
 
         var endIdx = samples.count - 1
-        // Drop single-frame capacitive lift-off jump if contact state == 6 (breakTouch) or sharp size collapse at very end
         if samples.count > 8 {
             let tailCandidate = samples[endIdx]
             let prev = samples[endIdx - 1]
@@ -192,17 +199,16 @@ public enum SignalProcessor {
             }
         }
 
-        // Trim flat resting tail after settling
         let settleRef = samples[endIdx]
         while endIdx > startIdx + 4 {
             let s = samples[endIdx]
             let speed = hypot(s.vx, s.vy)
             let distToEnd = hypot(s.x - settleRef.x, s.y - settleRef.y)
-            if speed < speedThreshold * 0.45 && distToEnd < distThreshold * 0.6 {
+            if speed < endSpeedThresh && distToEnd < endDistThresh {
                 endIdx -= 1
             } else {
-                // Keep one settle frame for crisp landing
-                endIdx = min(samples.count - 1, endIdx + 1)
+                // Keep 2 settle frames so landing tangent stays smooth
+                endIdx = min(samples.count - 1, endIdx + 2)
                 break
             }
         }

@@ -799,8 +799,10 @@ public enum CurveFitters {
             centroidsY.append(cy)
         }
 
-        let baseDist = max(0.02, distances.first ?? 0.1)
-        let scales = distances.map { $0 / baseDist }
+        // Add gentle fingertip-width baseline (+0.07) when fingers start nearly touching so raw ratio doesn't explode to 7x
+        let rawBaseDist = max(0.02, distances.first ?? 0.1)
+        let fingerPadBaseline = rawBaseDist < 0.10 ? 0.07 : 0.0
+        let scales = distances.map { ($0 + fingerPadBaseline) / (rawBaseDist + fingerPadBaseline) }
         let unwrapped = SignalProcessor.unwrapAngles(rawAngles)
         let baseAngle = unwrapped.first ?? 0.0
         let rotDegs = unwrapped.map { ($0 - baseAngle) * 180.0 / Double.pi }
@@ -811,7 +813,7 @@ public enum CurveFitters {
 
         // Normalize accidental hand-pivot wobble when rotating/pinching in place
         let maxCentroidDrift = zip(centroidsX, centroidsY).map { hypot($0 - baseX, $1 - baseY) }.max() ?? 0
-        let suppressMinorDrift = maxCentroidDrift < 0.055
+        let suppressMinorDrift = maxCentroidDrift < 0.085
 
         let scaledDurationMs = overlapMs * timeScale
         let sampled: [TransformKeyframe] = (0..<count).map { i in
@@ -911,6 +913,9 @@ public enum MotionAnalyzer {
         let globalEndMs = orderedTracks.compactMap { $0.samples.last?.tMs }.max() ?? globalStartMs + 100
         let rawDurationMs = max(16.0, globalEndMs - globalStartMs)
 
+        // Compute max simultaneous active fingers before 1D/2D extraction
+        let maxSimulFingers = frames.map(\.touches.count).max() ?? 1
+
         // Primary track (longest travel)
         let primaryTrack = orderedTracks.max { a, b in
             trackTravel(a.samples) < trackTravel(b.samples)
@@ -925,8 +930,31 @@ public enum MotionAnalyzer {
         let activeDurationMs = max(30.0, activeEndMs - activeStartMs)
         let scaledDurationMs = activeDurationMs * timeScale
 
-        // Project primary track onto 1D progress curve
-        let (rawCurve, primaryAxis, overshootPct, undershootPct) = projectTo1DCurve(activeSamples)
+        // Detect graph-style bouncing ball (monotonic X advancing forward while Y bounces with >= 2 prominent arches)
+        let isGraphBounce = (maxSimulFingers == 1) && detectMonotonicXBounce(activeSamples)
+
+        // Project primary track onto 1D progress curve (for graph-style bounce, extract normalized Y bounce height!)
+        let rawCurve: [CurvePoint]
+        let primaryAxis: String
+        let overshootPct: Double
+        let undershootPct: Double
+        if isGraphBounce {
+            let ys = activeSamples.map(\.y)
+            let yMax = ys.max() ?? 1.0 // floor (bottom of pad)
+            let yMin = ys.min() ?? 0.0 // highest bounce peak
+            let ySpan = max(0.05, yMax - yMin)
+            let t0 = activeSamples.first!.tMs
+            let tSpan = max(1.0, activeSamples.last!.tMs - t0)
+            let tNorm = activeSamples.map { ($0.tMs - t0) / tSpan }
+            // Normalize so 0 = highest start/peak and 1 = floor contact (standard drop-bounce curve!)
+            let vals = activeSamples.map { ($0.y - yMin) / ySpan }
+            rawCurve = SignalProcessor.resample1D(timesNorm: tNorm, values: vals, count: 64)
+            primaryAxis = "y"
+            overshootPct = 0
+            undershootPct = 0
+        } else {
+            (rawCurve, primaryAxis, overshootPct, undershootPct) = projectTo1DCurve(activeSamples)
+        }
 
         // Run all 1D analytical fitters
         let bezierFit = CurveFitters.fitBezier(to: rawCurve)
@@ -934,14 +962,34 @@ public enum MotionAnalyzer {
         let bounceFit = CurveFitters.fitBounceAndKeyframes(to: rawCurve, durationMs: scaledDurationMs)
         let pathFit = CurveFitters.fitPath2D(samples: activeSamples, timeScale: timeScale)
 
-        // 2-finger transform fit (pinch + rotate + pan)
+        // 2-finger transform fit (pinch + rotate + pan) — use the last 2 simultaneous tracks if >2 sequential tracks exist
         var transformFit: TransformFit? = nil
-        if orderedTracks.count == 2 {
-            transformFit = CurveFitters.fitTransform2Finger(
-                trackA: orderedTracks[0].samples,
-                trackB: orderedTracks[1].samples,
-                timeScale: timeScale
-            )
+        var transformCentroidTravel = 0.0
+        if maxSimulFingers == 2 && orderedTracks.count >= 2 {
+            // Find the pair of overlapping tracks with longest overlap
+            var bestPair: (ExtractedTrack, ExtractedTrack)? = nil
+            var bestOverlap = 0.0
+            for i in 0..<orderedTracks.count {
+                for j in (i + 1)..<orderedTracks.count {
+                    let a = orderedTracks[i].samples
+                    let b = orderedTracks[j].samples
+                    let ov = min(a.last?.tMs ?? 0, b.last?.tMs ?? 0) - max(a.first?.tMs ?? 0, b.first?.tMs ?? 0)
+                    if ov > bestOverlap {
+                        bestOverlap = ov
+                        bestPair = (orderedTracks[i], orderedTracks[j])
+                    }
+                }
+            }
+            if let pair = bestPair {
+                transformFit = CurveFitters.fitTransform2Finger(
+                    trackA: pair.0.samples,
+                    trackB: pair.1.samples,
+                    timeScale: timeScale
+                )
+                if let tf = transformFit {
+                    transformCentroidTravel = hypot(tf.translationX, tf.translationY)
+                }
+            }
         }
 
         // Multi-object tracks (2+ fingers)
@@ -1013,38 +1061,54 @@ public enum MotionAnalyzer {
         let recommendedModel: FitModel
         let autoContext: StageContext
 
-        // Classify gesture kind cleanly — 2D spatial geometry FIRST, then 1D bounce vs spring vs easing!
-        if orderedTracks.count >= 3 {
+        // Classify gesture kind cleanly using real-hand geometry & kinematics!
+        if maxSimulFingers >= 3 {
             detectedKind = .multi
             recommendedModel = .keyframes
             autoContext = .list
-        } else if orderedTracks.count == 2, let tf = transformFit {
-            let hasScale = abs(tf.endScale - 1.0) > 0.11 || abs(tf.maxScale - tf.minScale) > 0.15
-            let hasRot = abs(tf.totalRotationDeg) > 12.0
-            if hasScale && hasRot {
-                detectedKind = .transform
-                recommendedModel = .keyframes
-                autoContext = .canvas
-            } else if hasScale {
-                detectedKind = .scale
-                recommendedModel = .keyframes
-                autoContext = .modal
-            } else if hasRot {
-                detectedKind = .rotation
-                recommendedModel = .keyframes
-                autoContext = .canvas
-            } else {
+        } else if maxSimulFingers == 2, let tf = transformFit {
+            // Separate 2-Object Independent Choreography (both fingers sweeping far across the pad!)
+            // from anchored 2-Finger Pinch Scale / Midpoint Rotation.
+            let isTravelingTogetherAcrossPad = transformCentroidTravel > 0.24
+            if isTravelingTogetherAcrossPad {
                 detectedKind = .multi
                 recommendedModel = .keyframes
                 autoContext = .list
+            } else {
+                let netScaleChange = abs(tf.endScale - 1.0)
+                let absRot = abs(tf.totalRotationDeg)
+                let hasScale = netScaleChange > 0.16
+                let hasRot = absRot > 15.0
+                if hasRot && (!hasScale || (absRot > 25.0 && netScaleChange < 0.20)) {
+                    detectedKind = .rotation
+                    recommendedModel = .keyframes
+                    autoContext = .canvas
+                } else if hasScale && !hasRot {
+                    detectedKind = .scale
+                    recommendedModel = .keyframes
+                    autoContext = .modal
+                } else if hasScale && hasRot {
+                    detectedKind = .transform
+                    recommendedModel = .keyframes
+                    autoContext = .canvas
+                } else {
+                    detectedKind = .multi
+                    recommendedModel = .keyframes
+                    autoContext = .list
+                }
             }
+        } else if isGraphBounce {
+            // Drawn like a bouncing ball across X (monotonic X, decaying Y arches)
+            detectedKind = .bounce
+            recommendedModel = .bounce
+            autoContext = .card
         } else if pathFit.arcLength >= 0.14 && pathFit.minorSpan >= 0.065 && (pathFit.aspect2D >= 0.25 || pathFit.linearity < 0.72) {
             // Genuine 2D position motion (arcs, circles, up-over-around-down loops, S-paths)
             detectedKind = .path
             recommendedModel = .keyframes
             autoContext = .path
-        } else if overshootPct >= 4.5 && (bounceFit.bounceCount <= 1 || (springFit.rSquared >= 0.90 && springFit.dampingRatio < 0.88)) {
-            // Physical overshoot spring settling back toward target
+        } else if overshootPct >= 4.5 && (bounceFit.bounceCount <= 2 || (springFit.rSquared >= 0.85 && springFit.dampingRatio < 0.88)) {
+            // Physical overshoot spring settling cleanly (allows 1 overshoot peak + optional settle dip!)
             detectedKind = .spring
             recommendedModel = .spring
             autoContext = .sheet
@@ -1138,6 +1202,47 @@ public enum MotionAnalyzer {
         return total
     }
 
+    /// Detect bouncing-ball graph gestures: X advances mostly monotonically in one direction
+    /// while Y oscillates up and down >= 3 times with meaningful vertical amplitude.
+    private static func detectMonotonicXBounce(_ samples: [TouchSample]) -> Bool {
+        guard samples.count >= 20 else { return false }
+        let dxNet = samples.last!.x - samples.first!.x
+        guard abs(dxNet) >= 0.35 else { return false }
+        let dirX = dxNet > 0 ? 1.0 : -1.0
+
+        // Check X monotonicity: >= 82% of X travel moves forward in dirX
+        var forwardX = 0.0
+        var totalX = 0.0
+        for i in 1..<samples.count {
+            let step = (samples[i].x - samples[i - 1].x) * dirX
+            totalX += abs(step)
+            if step > 0 { forwardX += step }
+        }
+        guard totalX > 0.1 && (forwardX / totalX) >= 0.84 else { return false }
+
+        // Check Y vertical oscillations (prominence >= 0.08)
+        let ys = samples.map(\.y)
+        let ySpan = (ys.max() ?? 0) - (ys.min() ?? 0)
+        guard ySpan >= 0.18 else { return false }
+
+        var yReversals = 0
+        var yDir = 0
+        var extremeY = ys[0]
+        for y in ys.dropFirst() {
+            if yDir == 0 {
+                if y - extremeY >= 0.08 { yDir = 1; extremeY = y }
+                else if extremeY - y >= 0.08 { yDir = -1; extremeY = y }
+            } else if yDir == 1 {
+                if y > extremeY { extremeY = y }
+                else if extremeY - y >= 0.08 { yReversals += 1; yDir = -1; extremeY = y }
+            } else {
+                if y < extremeY { extremeY = y }
+                else if y - extremeY >= 0.08 { yReversals += 1; yDir = 1; extremeY = y }
+            }
+        }
+        return yReversals >= 3
+    }
+
     private static func projectTo1DCurve(_ samples: [TouchSample]) -> (curve: [CurvePoint], primaryAxis: String, overshootPct: Double, undershootPct: Double) {
         let first = samples.first!
         let last = samples.last!
@@ -1148,12 +1253,18 @@ public enum MotionAnalyzer {
         let dy = last.y - first.y
         let chord = hypot(dx, dy)
 
+        // Check total excursion along dominant axis to prevent tiny chord (e.g. damped spring returning near start)
+        // from blowing up normalized values to 300%+!
+        let xSpan = (samples.map(\.x).max() ?? 0) - (samples.map(\.x).min() ?? 0)
+        let ySpan = (samples.map(\.y).max() ?? 0) - (samples.map(\.y).min() ?? 0)
+        let maxAxisSpan = max(xSpan, ySpan)
+
         let timesNorm = samples.map { max(0.0, min(1.0, ($0.tMs - startT) / spanT)) }
         let values: [Double]
         let axis: String
 
-        if chord > 0.015 {
-            // Project onto net displacement vector so overshoot past target shows as > 1.0
+        if chord > 0.015 && chord >= maxAxisSpan * 0.45 {
+            // Clean net displacement -> project onto net vector (preserves true overshoot past target)
             let ux = dx / chord
             let uy = dy / chord
             values = samples.map { s in
@@ -1162,7 +1273,8 @@ public enum MotionAnalyzer {
             }
             axis = abs(dx) >= abs(dy) ? "x" : "y"
         } else {
-            // Closed loop / out-and-back bounce returning near origin: project along axis of max excursion
+            // Oscillating / returning gesture (e.g. vertical damped spring settling near start):
+            // normalize against 80% of peak excursion so the overshoot peaks cleanly around ~1.25 instead of 3.20!
             var maxExcursion = 0.0
             var peakSample = samples[samples.count / 2]
             for s in samples {
@@ -1175,8 +1287,9 @@ public enum MotionAnalyzer {
             if maxExcursion > 0.01 {
                 let ux = (peakSample.x - first.x) / maxExcursion
                 let uy = (peakSample.y - first.y) / maxExcursion
+                let denom = max(0.02, maxExcursion * 0.80)
                 values = samples.map { s in
-                    ((s.x - first.x) * ux + (s.y - first.y) * uy) / maxExcursion
+                    ((s.x - first.x) * ux + (s.y - first.y) * uy) / denom
                 }
                 axis = abs(ux) >= abs(uy) ? "x" : "y"
             } else {

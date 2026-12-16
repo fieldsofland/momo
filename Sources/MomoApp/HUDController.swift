@@ -106,6 +106,11 @@ public final class HUDController: NSObject {
     private var localKeyMonitor: Any?
     private var stateCancellable: AnyCancellable?
     private var accessCheckTimer: Timer?
+    private var screenFollowTimer: Timer?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var lastTrackedScreenNumber: NSNumber?
+    private var lastTrackedVisibleFrame: CGRect = .zero
+    private var isUserDraggingPanel = false
     private var previousApp: NSRunningApplication?
 
     public init(state: MomoState) {
@@ -120,7 +125,10 @@ public final class HUDController: NSObject {
         let hosting = PassthroughHostingView(rootView: rootView)
         hosting.translatesAutoresizingMaskIntoConstraints = false
 
-        let visibleFrame = currentScreenVisibleFrame()
+        let initialScreen = activeTargetScreen()
+        let visibleFrame = initialScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        lastTrackedScreenNumber = screenNumber(for: initialScreen)
+        lastTrackedVisibleFrame = visibleFrame
         let origin = state.anchor.panelOrigin(
             panelSize: panelSize,
             shadowInset: shadowInset,
@@ -138,10 +146,10 @@ public final class HUDController: NSObject {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.level = .floating
+        panel.level = .statusBar
         panel.isMovableByWindowBackground = false
         panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.contentView = hosting
 
         self.panel = panel
@@ -164,18 +172,22 @@ public final class HUDController: NSObject {
 
         hosting.onDragMoved = { [weak self] nextOrigin in
             guard let self, let panel = self.panel else { return }
+            self.isUserDraggingPanel = true
             self.springSnapper.stop()
             panel.setFrameOrigin(nextOrigin)
             self.updateHUDHitRectForGestureGuard()
         }
 
         hosting.onDragEnded = { [weak self] releaseVelocity in
-            self?.snapToNearestEdgeWithSpring(velocity: releaseVelocity)
+            guard let self else { return }
+            self.isUserDraggingPanel = false
+            self.snapToNearestEdgeWithSpring(velocity: releaseVelocity)
         }
 
         panel.orderFrontRegardless()
         updateHUDHitRectForGestureGuard()
         setupWiring()
+        setupScreenFollowing()
         state.startHardwareCapture()
 
         if !hotkeyGuard.start() {
@@ -197,6 +209,14 @@ public final class HUDController: NSObject {
         springSnapper.stop()
         accessCheckTimer?.invalidate()
         accessCheckTimer = nil
+        screenFollowTimer?.invalidate()
+        screenFollowTimer = nil
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            wsCenter.removeObserver(obs)
+            NotificationCenter.default.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
         if let mon = localKeyMonitor {
             NSEvent.removeMonitor(mon)
             localKeyMonitor = nil
@@ -226,18 +246,21 @@ public final class HUDController: NSObject {
                 switch event {
                 case .pushToTalkDown:
                     self.captureFrontmostAppIfExternal()
+                    self.followActiveScreenIfNeeded(forceImmediate: true)
                     self.panel?.orderFrontRegardless()
                     self.state.beginPushToTalk()
                 case .pushToTalkUp:
                     self.state.endPushToTalk()
                 case .openMenu:
                     self.captureFrontmostAppIfExternal()
+                    self.followActiveScreenIfNeeded(forceImmediate: true)
                     self.panel?.orderFrontRegardless()
                     self.state.openMenu()
                     self.panel?.makeKey()
                     NSApp.activate(ignoringOtherApps: true)
                 case .lockEngaged:
                     self.captureFrontmostAppIfExternal()
+                    self.followActiveScreenIfNeeded(forceImmediate: true)
                     self.panel?.orderFrontRegardless()
                     self.state.setHandsFreeLock(true)
                 case .lockReleased:
@@ -261,11 +284,120 @@ public final class HUDController: NSObject {
         }
     }
 
+    // MARK: - Wispr-Style Multi-Screen & Space Following
+
+    private func setupScreenFollowing() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.followActiveScreenIfNeeded(forceImmediate: false)
+                }
+            }
+        )
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.followActiveScreenIfNeeded(forceImmediate: false)
+                    self?.panel?.orderFrontRegardless()
+                }
+            }
+        )
+        workspaceObservers.append(
+            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.followActiveScreenIfNeeded(forceImmediate: true)
+                }
+            }
+        )
+
+        // Lightweight screen-follow poll (only acts when pointer moves to a different monitor or Dock/visibleFrame shifts)
+        screenFollowTimer = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.followActiveScreenIfNeeded(forceImmediate: false)
+            }
+        }
+    }
+
+    private func screenNumber(for screen: NSScreen?) -> NSNumber? {
+        screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+    }
+
+    private func screen(containing point: CGPoint) -> NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(point) }
+    }
+
+    private func activeTargetScreen() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        if let underMouse = screen(containing: mouse) {
+            return underMouse
+        }
+        return NSScreen.main ?? panel?.screen ?? NSScreen.screens.first
+    }
+
+    private func followActiveScreenIfNeeded(forceImmediate: Bool) {
+        guard let panel, !isUserDraggingPanel else { return }
+        // Don't yank the panel away mid-gesture or while inspecting a fresh take unless explicitly triggered
+        if !forceImmediate && state.phase != .standby {
+            return
+        }
+        guard let targetScreen = activeTargetScreen() else { return }
+        let targetScreenNum = screenNumber(for: targetScreen)
+        let targetVisibleFrame = targetScreen.visibleFrame
+        let screenChanged = (targetScreenNum != lastTrackedScreenNumber)
+        let frameChanged = !targetVisibleFrame.equalTo(lastTrackedVisibleFrame)
+
+        guard screenChanged || frameChanged else { return }
+
+        lastTrackedScreenNumber = targetScreenNum
+        lastTrackedVisibleFrame = targetVisibleFrame
+
+        let targetOrigin = state.anchor.panelOrigin(
+            panelSize: panelSize,
+            shadowInset: shadowInset,
+            edgePadding: edgePadding,
+            in: targetVisibleFrame
+        )
+
+        springSnapper.stop()
+
+        if screenChanged || forceImmediate {
+            if screenChanged && !forceImmediate {
+                panel.alphaValue = 0.0
+                panel.setFrameOrigin(targetOrigin)
+                panel.orderFrontRegardless()
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.14
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    panel.animator().alphaValue = 1.0
+                }
+            } else {
+                panel.setFrameOrigin(targetOrigin)
+                panel.orderFrontRegardless()
+            }
+            updateHUDHitRectForGestureGuard()
+        } else {
+            // Same monitor, visibleFrame shifted (e.g. Dock auto-hide/show) -> smooth settle
+            springSnapper.animate(
+                from: panel.frame.origin,
+                to: targetOrigin,
+                initialVelocity: .zero,
+                stiffness: 340,
+                damping: 32,
+                onUpdate: { [weak self] pt in
+                    self?.panel?.setFrameOrigin(pt)
+                },
+                onFinish: { [weak self] in
+                    self?.updateHUDHitRectForGestureGuard()
+                }
+            )
+        }
+    }
+
     // MARK: - Smooth Spring Edge Snapping
 
     private func snapToNearestEdgeWithSpring(velocity: CGPoint) {
         guard let panel else { return }
-        let visibleFrame = currentScreenVisibleFrame()
 
         // Find where the visible pill/card currently is on screen
         let currentVisibleLocal = state.anchor.visibleRectInPanel(
@@ -284,6 +416,11 @@ public final class HUDController: NSObject {
             x: cardScreenRect.midX + velocity.x * 0.08,
             y: cardScreenRect.midY + velocity.y * 0.08
         )
+
+        let targetScreen = screen(containing: projectedCenter) ?? activeTargetScreen()
+        let visibleFrame = targetScreen?.visibleFrame ?? currentScreenVisibleFrame()
+        lastTrackedScreenNumber = screenNumber(for: targetScreen)
+        lastTrackedVisibleFrame = visibleFrame
 
         let targetAnchor = ScreenAnchor.nearest(to: projectedCenter, in: visibleFrame)
 
@@ -331,7 +468,7 @@ public final class HUDController: NSObject {
     }
 
     private func currentScreenVisibleFrame() -> CGRect {
-        let screen = panel?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let screen = activeTargetScreen()
         return screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
     }
 

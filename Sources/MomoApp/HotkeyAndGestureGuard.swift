@@ -57,7 +57,7 @@ public enum HotkeyChoice: String, Codable, CaseIterable, Sendable, Identifiable 
 
     private static func configURL() -> URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".motionpad/config.json")
+            .appendingPathComponent(".momo/config.json")
     }
 }
 

@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 import SwiftUI
-import MotionPadCore
+import MomoCore
 
 @MainActor
 public enum UISnapshotHarness {
@@ -11,7 +11,7 @@ public enum UISnapshotHarness {
         public let subtitle: String
     }
 
-    /// Render pixel-exact @2x Retina PNG snapshots of every real MotionPad HUD state
+    /// Render pixel-exact @2x Retina PNG snapshots of every real Momo HUD state
     /// (Standby Pill, Hover Pill, Armed, Locked, Live Recording, Confirmed Specimens, Presets Drawer, and all 5 Finishes).
     public static func renderAll(outputDirectory: URL, datasetDirectory: URL?) -> [SnapshotSpec] {
         // Initialize AppKit headless so SwiftUI fonts, SF Symbols, and CoreGraphics colors render identically to live runtime
@@ -42,9 +42,9 @@ public enum UISnapshotHarness {
             filename: String,
             title: String,
             subtitle: String,
-            configure: (MotionPadState) -> Void
+            configure: (MomoState) -> Void
         ) {
-            let state = MotionPadState(oneShot: false, startInStandby: true)
+            let state = MomoState(oneShot: false, startInStandby: true)
             state.finish = .spaceBlack
             state.anchor = .bottomRight
             configure(state)

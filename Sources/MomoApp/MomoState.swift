@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 import SwiftUI
-import MotionPadCore
+import MomoCore
 
 public enum HUDPhase: Equatable {
     case standby       // Tiny anodized pill waiting in the corner (~0% idle CPU)
@@ -28,7 +28,7 @@ public struct RecordedTake: Identifiable {
 }
 
 @MainActor
-public final class MotionPadState: ObservableObject {
+public final class MomoState: ObservableObject {
     @Published public var phase: HUDPhase = .armed
     @Published public var isHandsFreeLocked: Bool = false
     @Published public var isPushToTalkHeld: Bool = false
@@ -442,7 +442,7 @@ public final class MotionPadState: ObservableObject {
         let store = TakeStore()
         _ = try? store.save(analysis)
 
-        // Always copy clean 1-line motion chip (never wrecks your prompt!) while full JSON lives in ~/.motionpad/takes/
+        // Always copy clean 1-line motion chip (never wrecks your prompt!) while full JSON lives in ~/.momo/takes/
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(analysis.promptReference, forType: .string)
 

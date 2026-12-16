@@ -108,7 +108,7 @@ public enum GestureHarness {
         <html lang="en">
         <head>
         <meta charset="utf-8" />
-        <title>MotionPad Curve &amp; Gesture Harness</title>
+        <title>Momo Curve &amp; Gesture Harness</title>
         <style>
           * { box-sizing: border-box; }
           body { margin: 0; padding: 28px; background: #141517; color: #eceef0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
@@ -129,7 +129,7 @@ public enum GestureHarness {
         </head>
         <body>
           <header>
-            <h1>MotionPad Curve &amp; Gesture Testing Harness</h1>
+            <h1>Momo Curve &amp; Gesture Testing Harness</h1>
             <div class="score">\(passedCount) / \(results.count) Passing</div>
           </header>
           <div class="legend">

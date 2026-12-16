@@ -2002,7 +2002,7 @@ public enum MotionAnalyzer {
     public static func generateShortTakeId() -> String {
         let chars = Array("abcdefghjkmnpqrstuvwxyz23456789")
         let suffix = (0..<6).map { _ in chars[Int.random(in: 0..<chars.count)] }
-        return "mp_" + String(suffix)
+        return "mo_" + String(suffix)
     }
 
     /// Analyze a recorded multi-frame trackpad capture into accurate timing, curves, springs, bounce, path, transforms, and multi-object tracks.

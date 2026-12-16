@@ -1,4 +1,4 @@
-# MotionPad
+# Momo
 
 Native macOS trackpad motion capture HUD, curve refinement engine, CLI, and local MCP server.
 
@@ -8,14 +8,14 @@ Use your MacBook Force Touch trackpad to physically perform easing curves, sprin
 - **Wispr Flow-style Micro-Pill & Edge Snapping:** Sits `20 pt` from any screen corner or edge, springs cleanly when dragged, and always blooms inward so it never clips off-screen.
 - **MacBook Pro Hardware Finishes:** Chamfered anodized aluminum shell with fine metallic grain and recessed etched glass matching **Space Gray**, **Space Black**, **Midnight**, **Starlight**, and **Silver**.
 - **Magic Morph & Contextual Specimens:** Raw hand-drawn gestures visibly morph into smooth tangential curves or silky 2D paths before blooming into a matching visual specimen (floating modal for position paths, sliding card for easing, sheet for springs, dropping card for bounces, rotating dial for rotation, scaling frame for scale, stacked cards for multi-finger stagger).
-- **Curated + Personal Presets:** Built-in tangential motion presets plus 1-click saving of your own trackpad captures (`~/.motionpad/presets.json`).
-- **Clean Prompt Chips + Local MCP Server:** Auto-pastes a readable 1-line `[motion: ... | id:mp_xxxxxx]` reference chip into your active text box while saving complete timing, keyframe, and 2D trajectory JSON locally for MCP agents (`record_motion`, `get_take`, `list_takes`, `analyze_motion`).
+- **Curated + Personal Presets:** Built-in tangential motion presets plus 1-click saving of your own trackpad captures (`~/.momo/presets.json`).
+- **Clean Prompt Chips + Local MCP Server:** Auto-pastes a readable 1-line `[motion: ... | id:mo_xxxxxx]` reference chip into your active text box while saving complete timing, keyframe, and 2D trajectory JSON locally for MCP agents (`record_motion`, `get_take`, `list_takes`, `analyze_motion`).
 
 ## Quick Start
 
 ```bash
 swift build -c release
-./.build/release/motionpad
+./.build/release/momo
 ```
 
 ### Controls
@@ -29,16 +29,16 @@ swift build -c release
 
 ```bash
 # Run the floating micro-pill HUD (starts collapsed at ~0% idle CPU)
-./.build/release/motionpad
+./.build/release/momo
 
 # One-shot CLI capture returning structured JSON or code snippets
-./.build/release/motionpad record --format json
+./.build/release/momo record --format json
 
 # Run the noisy-gesture curve classification & smoothing harness
-./.build/release/motionpad harness --html harness-report.html
+./.build/release/momo harness --html harness-report.html
 
 # Start the local stdio MCP server
-./.build/release/motionpad mcp
+./.build/release/momo mcp
 ```
 
-See [DESIGN.md](DESIGN.md) for MotionPad's animation and interaction philosophy.
+See [DESIGN.md](DESIGN.md) for Momo's animation and interaction philosophy.

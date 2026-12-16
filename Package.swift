@@ -2,13 +2,13 @@
 import PackageDescription
 
 let package = Package(
-    name: "MotionPad",
+    name: "Momo",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "motionpad", targets: ["MotionPadApp"]),
-        .library(name: "MotionPadCore", targets: ["MotionPadCore"])
+        .executable(name: "momo", targets: ["MomoApp"]),
+        .library(name: "MomoCore", targets: ["MomoCore"])
     ],
     targets: [
         .target(
@@ -17,19 +17,19 @@ let package = Package(
             publicHeadersPath: "include"
         ),
         .target(
-            name: "MotionPadCore",
+            name: "MomoCore",
             dependencies: [],
-            path: "Sources/MotionPadCore"
+            path: "Sources/MomoCore"
         ),
         .executableTarget(
-            name: "MotionPadApp",
-            dependencies: ["MotionPadCore", "CMultitouch"],
-            path: "Sources/MotionPadApp"
+            name: "MomoApp",
+            dependencies: ["MomoCore", "CMultitouch"],
+            path: "Sources/MomoApp"
         ),
         .testTarget(
-            name: "MotionPadCoreTests",
-            dependencies: ["MotionPadCore"],
-            path: "Tests/MotionPadCoreTests"
+            name: "MomoCoreTests",
+            dependencies: ["MomoCore"],
+            path: "Tests/MomoCoreTests"
         )
     ]
 )

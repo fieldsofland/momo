@@ -8,7 +8,7 @@ public struct TakeStore: Sendable {
             self.directory = dir
         } else {
             let home = FileManager.default.homeDirectoryForCurrentUser
-            self.directory = home.appendingPathComponent(".motionpad/takes", isDirectory: true)
+            self.directory = home.appendingPathComponent(".momo/takes", isDirectory: true)
         }
     }
 

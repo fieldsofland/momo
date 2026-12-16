@@ -150,7 +150,7 @@ public struct PresetStore: Sendable {
             self.fileURL = url
         } else {
             self.fileURL = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".motionpad/presets.json")
+                .appendingPathComponent(".momo/presets.json")
         }
     }
 

@@ -145,7 +145,7 @@ public enum ScreenAnchor: String, Codable, CaseIterable, Sendable {
 
     private static func configURL() -> URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".motionpad/config.json")
+            .appendingPathComponent(".momo/config.json")
     }
 }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Stdio JSON-RPC 2.0 Model Context Protocol (MCP) server for MotionPad.
+/// Stdio JSON-RPC 2.0 Model Context Protocol (MCP) server for Momo.
 /// All protocol frames are line-delimited JSON on stdout; diagnostics go to stderr.
 public final class MCPServer: @unchecked Sendable {
     public typealias RecordMotionHandler = @Sendable (_ context: StageContext, _ timeScale: Double) throws -> MotionAnalysis
@@ -61,7 +61,7 @@ public final class MCPServer: @unchecked Sendable {
                         "tools": [:]
                     ],
                     "serverInfo": [
-                        "name": "motionpad",
+                        "name": "momo",
                         "version": "0.1.0"
                     ]
                 ]
@@ -213,7 +213,7 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "list_takes",
-                "description": "List recent trackpad motion takes saved locally in ~/.motionpad/takes/.",
+                "description": "List recent trackpad motion takes saved locally in ~/.momo/takes/.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [

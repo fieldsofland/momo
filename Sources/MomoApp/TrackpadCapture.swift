@@ -1,6 +1,6 @@
 import Foundation
 import CMultitouch
-import MotionPadCore
+import MomoCore
 
 /// Hardware-backed MacBook multitouch capture with sub-millisecond timing.
 public final class TrackpadCapture: @unchecked Sendable {

@@ -2,7 +2,7 @@ import Foundation
 import AppKit
 import SwiftUI
 import Combine
-import MotionPadCore
+import MomoCore
 
 final class FloatingHUDPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -93,7 +93,7 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
 /// left-hand Push-to-Talk (`Control + ~`), Double-Tap Presets menu, and Wispr-style auto-paste.
 @MainActor
 public final class HUDController: NSObject {
-    public let state: MotionPadState
+    public let state: MomoState
     private let hotkeyGuard = HotkeyAndGestureGuard()
     private let springSnapper = WindowSpringSnapper()
 
@@ -108,7 +108,7 @@ public final class HUDController: NSObject {
     private var accessCheckTimer: Timer?
     private var previousApp: NSRunningApplication?
 
-    public init(state: MotionPadState) {
+    public init(state: MomoState) {
         self.state = state
         super.init()
     }

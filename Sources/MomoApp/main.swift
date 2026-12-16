@@ -1,6 +1,6 @@
 import Foundation
 import AppKit
-import MotionPadCore
+import MomoCore
 
 enum OutputFormat: String {
     case json
@@ -28,30 +28,30 @@ enum CLIError: LocalizedError {
 
 func printUsage() {
     let usage = """
-    MotionPad — Trackpad Motion Capture HUD, CLI & Local MCP Server
+    Momo — Trackpad Motion Capture HUD, CLI & Local MCP Server
 
     Usage:
-      motionpad [hud] [--standby] [--context card|sheet|modal|list|canvas|path]
+      momo [hud] [--standby] [--context card|sheet|modal|list|canvas|path]
           Launch the floating Wispr-style corner trackpad HUD.
           Hold Right Option to capture (Push-to-Talk).
           Double-tap Right Option (or Right Option + Space) for Hands-Free Lock.
 
-      motionpad record [--context card|sheet|modal|list|canvas|path] [--format json|css|framer|swiftui|reanimated|remotion|ae] [--time-scale 1.0]
+      momo record [--context card|sheet|modal|list|canvas|path] [--format json|css|framer|swiftui|reanimated|remotion|ae] [--time-scale 1.0]
           One-shot capture: pops up the corner HUD, outputs fitted motion data to stdout on Return.
 
-      motionpad mcp
+      momo mcp
           Start the local stdio MCP server (record_motion, list_takes, get_take, analyze_motion).
 
-      motionpad list
-          List recent saved takes in ~/.motionpad/takes/.
+      momo list
+          List recent saved takes in ~/.momo/takes/.
 
-      motionpad show <id>
+      momo show <id>
           Print the saved JSON for a take ID.
 
-      motionpad collect [--dir ./dataset]
+      momo collect [--dir ./dataset]
           Open the Dev Dataset Collector window to rapidly record labeled raw trackpad captures.
 
-      motionpad harness [--dataset ./dataset] [--html <output.html>]
+      momo harness [--dataset ./dataset] [--html <output.html>]
           Run the curve classification & smoothing harness (synthetic or against your real captured dataset).
     """
     FileHandle.standardError.write((usage + "\n").data(using: .utf8)!)
@@ -67,7 +67,7 @@ func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext, timeS
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
 
-    let state = MotionPadState(oneShot: oneShot, initialContext: context, startInStandby: startInStandby)
+    let state = MomoState(oneShot: oneShot, initialContext: context, startInStandby: startInStandby)
     _ = timeScale
     let controller = HUDController(state: state)
 
@@ -179,7 +179,7 @@ case "mcp":
 case "list":
     let takes = TakeStore().list(limit: 20)
     if takes.isEmpty {
-        print("No saved takes yet. Run `motionpad` or `motionpad record` to capture one.")
+        print("No saved takes yet. Run `momo` or `momo record` to capture one.")
     } else {
         for t in takes {
             print("\(t.id)  [\(t.detectedKind.displayTitle) / \(Int(round(t.timing.scaledDurationMs))) ms]  \(t.metrics.summary)")
@@ -189,7 +189,7 @@ case "list":
 
 case "show":
     guard args.count >= 2 else {
-        FileHandle.standardError.write("Missing take ID. Usage: motionpad show <id>\n".data(using: .utf8)!)
+        FileHandle.standardError.write("Missing take ID. Usage: momo show <id>\n".data(using: .utf8)!)
         exit(1)
     }
     do {

@@ -1,15 +1,15 @@
 import SwiftUI
-import MotionPadCore
+import MomoCore
 
 /// Unified anodized-aluminum & etched-glass MacBook HUD.
 /// Lives inside a fixed transparent click-through canvas so every appear, disappear, and morph
 /// runs smoothly at 120Hz blooming inward from whichever screen edge it is snapped to.
 public struct HUDRootView: View {
-    @ObservedObject var state: MotionPadState
+    @ObservedObject var state: MomoState
     public let panelSize: CGSize
     public let shadowInset: CGFloat
 
-    public init(state: MotionPadState, panelSize: CGSize, shadowInset: CGFloat) {
+    public init(state: MomoState, panelSize: CGSize, shadowInset: CGFloat) {
         self.state = state
         self.panelSize = panelSize
         self.shadowInset = shadowInset

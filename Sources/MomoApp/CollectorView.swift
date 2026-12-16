@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 import SwiftUI
-import MotionPadCore
+import MomoCore
 
 @MainActor
 public final class CollectorState: ObservableObject {
@@ -376,7 +376,7 @@ public final class CollectorController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "MotionPad Freeform Capture"
+        win.title = "Momo Freeform Capture"
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.contentView = hosting

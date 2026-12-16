@@ -1,5 +1,5 @@
 import SwiftUI
-import MotionPadCore
+import MomoCore
 
 public enum FingerPalette {
     public static let colors: [Color] = [
@@ -21,9 +21,9 @@ public enum FingerPalette {
 /// 3. Contextual visual specimens blooming smoothly in the center (Modal for Position/Easing, Sheet for Spring,
 ///    Bouncing card for Bounce, Rotating dial for Rotation, Scaling frame for Scale, Stacked layers for Multi-Object).
 public struct TrackpadCanvasView: View {
-    @ObservedObject var state: MotionPadState
+    @ObservedObject var state: MomoState
 
-    public init(state: MotionPadState) {
+    public init(state: MomoState) {
         self.state = state
     }
 

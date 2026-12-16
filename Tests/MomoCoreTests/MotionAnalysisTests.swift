@@ -1,5 +1,5 @@
 import XCTest
-@testable import MotionPadCore
+@testable import MomoCore
 
 final class MotionAnalysisTests: XCTestCase {
     func testEaseOutSwipeTimingAndBezierFit() throws {
@@ -115,7 +115,7 @@ final class MotionAnalysisTests: XCTestCase {
         }
 
         let initResp = try XCTUnwrap(server.handleMessageLine(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#))
-        XCTAssertTrue(initResp.contains("motionpad"))
+        XCTAssertTrue(initResp.contains("momo"))
 
         let listResp = try XCTUnwrap(server.handleMessageLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#))
         XCTAssertTrue(listResp.contains("record_motion"))

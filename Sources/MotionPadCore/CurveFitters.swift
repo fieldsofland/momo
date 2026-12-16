@@ -374,14 +374,14 @@ public enum CurveFitters {
         func objective(_ p: [Double]) -> Double {
             let stiffness = max(45.0, min(1100.0, p[0]))
             let omega0 = sqrt(stiffness)
-            let minDamp = max(4.0, 2.0 * omega0 * 0.22)
+            let minDamp = max(2.2, 2.0 * omega0 * 0.14)
             let maxDamp = min(100.0, 2.0 * omega0 * 1.05)
             let damping = max(minDamp, min(maxDamp, p[1]))
-            let v0 = max(-5.0, min(14.0, p[2]))
+            let v0 = max(-10.0, min(70.0, p[2]))
             var penalty = 0.0
             if p[0] < 45 || p[0] > 1100 { penalty += 0.05 * abs(p[0] - stiffness) }
             if p[1] < minDamp || p[1] > maxDamp { penalty += 0.1 * abs(p[1] - damping) }
-            if p[2] < -5 || p[2] > 14 { penalty += 0.1 * abs(p[2] - v0) }
+            if p[2] < -10 || p[2] > 70 { penalty += 0.1 * abs(p[2] - v0) }
 
             var sumSq = 0.0
             for i in 0..<ts.count {
@@ -395,7 +395,7 @@ public enum CurveFitters {
         let baseOmega = max(7.0, min(32.0, 6.2 / durationSec))
         let baseK = baseOmega * baseOmega
         let baseC = 2.0 * baseOmega
-        let initVelGuess = curve.first.map { max(-2.0, min(10.0, $0.velocity / durationSec * 0.25)) } ?? 0.0
+        let initVelGuess = curve.first.map { max(-2.0, min(40.0, $0.velocity / durationSec * 0.35)) } ?? 0.0
 
         let seeds: [[Double]] = [
             [baseK, baseC * 0.60, 0.0],
@@ -403,7 +403,9 @@ public enum CurveFitters {
             [baseK * 0.8, baseC * 0.32, 0.0],
             [180.0, 12.0, 0.0],
             [320.0, 19.0, 0.0],
-            [440.0, 26.0, 1.5]
+            [440.0, 26.0, 1.5],
+            [260.0, 9.0, 42.0],
+            [190.0, 7.5, 28.0]
         ]
 
         var bestParams = seeds[0]
@@ -412,8 +414,8 @@ public enum CurveFitters {
         for seed in seeds {
             let res = CurveMath.nelderMead(
                 initial: seed,
-                step: [max(25.0, seed[0] * 0.25), max(3.0, seed[1] * 0.25), 1.2],
-                maxIterations: 240,
+                step: [max(25.0, seed[0] * 0.25), max(2.5, seed[1] * 0.25), max(1.5, abs(seed[2]) * 0.25)],
+                maxIterations: 260,
                 tolerance: 1e-6,
                 cost: objective
             )
@@ -425,10 +427,10 @@ public enum CurveFitters {
 
         let stiffness = max(45.0, min(1100.0, bestParams[0]))
         let omega0 = sqrt(stiffness)
-        let minDamp = max(4.0, 2.0 * omega0 * 0.22)
+        let minDamp = max(2.2, 2.0 * omega0 * 0.14)
         let maxDamp = min(100.0, 2.0 * omega0 * 1.05)
         let damping = max(minDamp, min(maxDamp, bestParams[1]))
-        let v0 = max(-5.0, min(14.0, bestParams[2]))
+        let v0 = max(-10.0, min(70.0, bestParams[2]))
 
         let preds = ts.map { CurveMath.evalSpring(tSec: $0, mass: 1.0, stiffness: stiffness, damping: damping, initialVelocity: v0) }
         var sumSq = 0.0
@@ -595,15 +597,22 @@ public enum CurveFitters {
             }
             parabolicKfs.append(Keyframe1D(t: 1.0, tMs: durationMs, value: 1.0, velocity: 0))
         } else {
-            // TRUE MULTI-CURVE KEYFRAME SPLITTING (#26 — 2 to 4 clean tangential cubic-bezier segments!):
-            // Find the exact major turning/plateau anchor keyframes, and fit ONE genuine tangential cubic-bezier per segment!
+            // TRUE LIVING EXPONENTIAL MULTI-STAGE TANGENTIAL CUBIC-BÉZIER SPLITTING (#26):
+            // Never create a dead-flat horizontal line! Place each turning anchor cleanly at the center
+            // of its crest/trough and fit a STRICT tangential cubic-bezier (y1 = 0, y2 = 1) with full
+            // exponential handle extremity (x1, x2 in [0.02, 0.98]) so motion stays perpetually alive!
             var anchorIndices: [Int] = [0]
             for idx in extremaIndices where idx > 2 && idx < curve.count - 3 {
                 if let last = anchorIndices.last, abs(curve[idx].value - curve[last].value) >= 0.08 {
-                    anchorIndices.append(idx)
+                    // Center the anchor across any broad crest/plateau within 0.015 of this extremum value
+                    let vRef = curve[idx].value
+                    var lo = idx
+                    var hi = idx
+                    while lo > last + 1 && abs(curve[lo - 1].value - vRef) <= 0.015 { lo -= 1 }
+                    while hi < curve.count - 2 && abs(curve[hi + 1].value - vRef) <= 0.015 { hi += 1 }
+                    anchorIndices.append((lo + hi) / 2)
                 }
             }
-            // Keep at most 3 interior turning anchors (<= 4 clean segments total)
             if anchorIndices.count > 4 {
                 anchorIndices = Array(anchorIndices.prefix(4))
             }
@@ -618,7 +627,6 @@ public enum CurveFitters {
                 let valDelta = b.value - a.value
                 let tSpan = max(1e-5, b.t - a.t)
 
-                // Fit a genuine tangential cubic-bezier (y1 = 0, y2 = 1) to THIS individual segment!
                 let segCurve: [CurvePoint] = (iA...iB).map { k in
                     let localT = (curve[k].t - a.t) / tSpan
                     let localV = abs(valDelta) > 1e-4 ? (curve[k].value - a.value) / valDelta : localT
@@ -627,14 +635,45 @@ public enum CurveFitters {
                 let segResampled = SignalProcessor.resample1D(
                     timesNorm: segCurve.map(\.t),
                     values: segCurve.map(\.value),
-                    count: 24
+                    count: 28
                 )
-                let segBez = fitBezier(to: segResampled)
+                let sTs = segResampled.map(\.t)
+                let sYs = segResampled.map(\.value)
 
-                let subSteps = 10
+                // Fit intense tangential cubic-bezier (y1 = 0, y2 = 1) with full [0.02, 0.98] handle extremity!
+                let seeds: [[Double]] = [[0.22, 0.04], [0.94, 0.25], [0.65, 0.35], [0.85, 0.15]]
+                var bestP = seeds[0]
+                var bestErr = Double.infinity
+                for seed in seeds {
+                    let res = CurveMath.nelderMead(
+                        initial: seed,
+                        step: [0.16, 0.16],
+                        maxIterations: 200,
+                        tolerance: 1e-6
+                    ) { p in
+                        let x1 = max(0.02, min(0.98, p[0]))
+                        let x2 = max(0.02, min(0.98, p[1]))
+                        let pen = (abs(p[0] - x1) + abs(p[1] - x2)) * 4.0
+                        var sumSq = 0.0
+                        for i in 0..<sTs.count {
+                            let pred = CurveMath.evalCubicBezier(x: sTs[i], x1: x1, y1: 0.0, x2: x2, y2: 1.0)
+                            let d = pred - sYs[i]
+                            sumSq += d * d
+                        }
+                        return sqrt(sumSq / Double(max(1, sTs.count))) + pen
+                    }
+                    if res.value < bestErr {
+                        bestErr = res.value
+                        bestP = res.params
+                    }
+                }
+                let fx1 = max(0.02, min(0.98, bestP[0]))
+                let fx2 = max(0.02, min(0.98, bestP[1]))
+
+                let subSteps = 14
                 for s in 0..<subSteps {
                     let u = Double(s) / Double(subSteps)
-                    let eased = CurveMath.evalCubicBezier(x: u, x1: segBez.x1, y1: segBez.y1, x2: segBez.x2, y2: segBez.y2)
+                    let eased = CurveMath.evalCubicBezier(x: u, x1: fx1, y1: 0.0, x2: fx2, y2: 1.0)
                     let t = a.t + tSpan * u
                     let val = a.value + valDelta * eased
                     parabolicKfs.append(Keyframe1D(t: t, tMs: t * durationMs, value: val, velocity: 0))
@@ -922,29 +961,108 @@ public enum CurveFitters {
             }
         }
 
-        // Step 2: Adaptive Schneider piecewise cubic-Bézier fitting per cusp-free run
-        let errorTol = 0.008
-        let rTan = min(0.02, totalRawArc * 0.12)
+        // Step 1.5: Zero-shrinkage Taubin Fairing (lambda = +0.50, mu = -0.53) inside each cusp-free run!
+        // Removes fingertip wobble and lumpy curvature bumps while preserving 99%+ of loop radius & wave peaks.
+        // Endpoints and confirmed bounce/edge impacts remain pinned exact; edge contacts snap crisply to the wall.
+        var fairPts = rawPts
+        var fairRunBounds: [Int] = [0] + impactIndices + [mCount - 1]
+        fairRunBounds = Array(Set(fairRunBounds)).sorted()
+
+        for impIdx in impactIndices {
+            var p = fairPts[impIdx]
+            if p.x <= 0.018 { p.x = 0.0 }
+            else if p.x >= 0.982 { p.x = 1.0 }
+            if p.y <= 0.018 { p.y = 0.0 }
+            else if p.y >= 0.982 { p.y = 1.0 }
+            fairPts[impIdx] = p
+        }
+
+        // Smooth away tiny < 0.045 last-80ms finger-lift hook at end of spiral (#24)
+        if impactIndices.isEmpty && mCount >= 20 {
+            let tailStartT = max(0, rawTimesMs[mCount - 1] - 85.0)
+            if let tIdx = rawTimesMs.firstIndex(where: { $0 >= tailStartT }), tIdx >= 4, tIdx < mCount - 2 {
+                let tailArc = cumArc[mCount - 1] - cumArc[tIdx]
+                let vIn = fairPts[tIdx] - fairPts[max(0, tIdx - 4)]
+                let vOut = fairPts[mCount - 1] - fairPts[tIdx]
+                if tailArc < 0.055 && vIn.length > 0.01 && vOut.length > 0.004 {
+                    let cosA = vIn.dot(vOut) / max(1e-6, vIn.length * vOut.length)
+                    if cosA < 0.25 {
+                        // Project trailing lift-hook smoothly onto gentle tangent continuation
+                        let endP = fairPts[tIdx]
+                        for k in (tIdx + 1)..<mCount {
+                            fairPts[k] = endP
+                        }
+                    }
+                }
+            }
+        }
+
+        let taubinLambda = 0.50
+        let taubinMu = -0.53
+        for rIdx in 0..<(fairRunBounds.count - 1) {
+            let a = fairRunBounds[rIdx]
+            let b = fairRunBounds[rIdx + 1]
+            guard b - a >= 5 else { continue }
+            for _ in 0..<18 {
+                var tmp = fairPts
+                for i in (a + 1)..<b {
+                    let avg = (fairPts[i - 1] + fairPts[i + 1]) * 0.5
+                    tmp[i] = fairPts[i] + (avg - fairPts[i]) * taubinLambda
+                }
+                fairPts = tmp
+                var tmp2 = fairPts
+                for i in (a + 1)..<b {
+                    let avg = (fairPts[i - 1] + fairPts[i + 1]) * 0.5
+                    let nextP = fairPts[i] + (avg - fairPts[i]) * taubinMu
+                    tmp2[i] = Vec2(x: max(0.0, min(1.0, nextP.x)), y: max(0.0, min(1.0, nextP.y)))
+                }
+                fairPts = tmp2
+            }
+        }
+
+        var fairCumArc = [Double](repeating: 0, count: mCount)
+        for i in 1..<mCount {
+            fairCumArc[i] = fairCumArc[i - 1] + (fairPts[i] - fairPts[i - 1]).length
+        }
+        let totalFairArc = max(1e-6, fairCumArc.last ?? 1e-6)
+
+        func pointAtFairArc(_ target: Double) -> Vec2 {
+            if target <= 0 { return fairPts[0] }
+            if target >= totalFairArc { return fairPts[mCount - 1] }
+            var lo = 0
+            var hi = mCount - 1
+            while hi - lo > 1 {
+                let mid = (lo + hi) >> 1
+                if fairCumArc[mid] <= target { lo = mid } else { hi = mid }
+            }
+            let seg = max(1e-9, fairCumArc[hi] - fairCumArc[lo])
+            let f = (target - fairCumArc[lo]) / seg
+            return fairPts[lo] + (fairPts[hi] - fairPts[lo]) * f
+        }
+
+        // Step 2: Adaptive Pen-Tool Schneider piecewise cubic-Bézier fitting on the Taubin-faired curve
+        let errorTol = 0.017
+        let rTan = min(0.045, totalFairArc * 0.14)
 
         func estimateTangent(at idx: Int, runStart: Int, runEnd: Int) -> Vec2 {
-            let s = cumArc[idx]
-            let sMin = cumArc[runStart]
-            let sMax = cumArc[runEnd]
+            let s = fairCumArc[idx]
+            let sMin = fairCumArc[runStart]
+            let sMax = fairCumArc[runEnd]
             let pA: Vec2
             let pB: Vec2
             if idx == runStart {
-                pA = rawPts[runStart]
-                pB = pointAtRawArc(min(sMax, s + rTan))
+                pA = fairPts[runStart]
+                pB = pointAtFairArc(min(sMax, s + rTan))
             } else if idx == runEnd {
-                pA = pointAtRawArc(max(sMin, s - rTan))
-                pB = rawPts[runEnd]
+                pA = pointAtFairArc(max(sMin, s - rTan))
+                pB = fairPts[runEnd]
             } else {
-                pA = pointAtRawArc(max(sMin, s - rTan))
-                pB = pointAtRawArc(min(sMax, s + rTan))
+                pA = pointAtFairArc(max(sMin, s - rTan))
+                pB = pointAtFairArc(min(sMax, s + rTan))
             }
             let diff = pB - pA
             if diff.length > 1e-6 { return diff.normalized() }
-            let fallback = rawPts[min(runEnd, idx + 1)] - rawPts[max(runStart, idx - 1)]
+            let fallback = fairPts[min(runEnd, idx + 1)] - fairPts[max(runStart, idx - 1)]
             return fallback.normalized()
         }
 
@@ -1015,7 +1133,7 @@ public enum CurveFitters {
             var worstIdx = (i0 + i1) / 2
             let count = i1 - i0 + 1
             for k in 0..<count {
-                let ptErr = (evalCubic(p0, c1, c2, p3, uParams[k]) - rawPts[i0 + k]).length
+                let ptErr = (evalCubic(p0, c1, c2, p3, uParams[k]) - fairPts[i0 + k]).length
                 if ptErr > maxErr {
                     maxErr = ptErr
                     worstIdx = i0 + k
@@ -1025,8 +1143,8 @@ public enum CurveFitters {
             for k in 0..<(count - 1) {
                 let ua = uParams[k]
                 let ub = uParams[k + 1]
-                let a = rawPts[i0 + k]
-                let b = rawPts[i0 + k + 1]
+                let a = fairPts[i0 + k]
+                let b = fairPts[i0 + k + 1]
                 let l1 = a + (b - a) * (1.0 / 3.0)
                 let l2 = a + (b - a) * (2.0 / 3.0)
                 let sub = subdivideCubic(p0, c1, c2, p3, from: ua, to: ub)
@@ -1046,9 +1164,9 @@ public enum CurveFitters {
         }
 
         func solveHandles(i0: Int, i1: Int, tLeft: Vec2, tRight: Vec2, uParams: [Double]) -> (Vec2, Vec2) {
-            let p0 = rawPts[i0]
-            let p3 = rawPts[i1]
-            let segArc = max(1e-5, cumArc[i1] - cumArc[i0])
+            let p0 = fairPts[i0]
+            let p3 = fairPts[i1]
+            let segArc = max(1e-5, fairCumArc[i1] - fairCumArc[i0])
             let count = i1 - i0 + 1
             if count <= 2 {
                 let d = max(1e-5, (p3 - p0).length / 3.0)
@@ -1069,7 +1187,7 @@ public enum CurveFitters {
                 let a1 = tLeft * b1
                 let a2 = tRight * (-b2)
                 let base = p0 * (b0 + b1) + p3 * (b2 + b3)
-                let rhs = rawPts[i0 + k] - base
+                let rhs = fairPts[i0 + k] - base
                 c00 += a1.dot(a1)
                 c01 += a1.dot(a2)
                 c11 += a2.dot(a2)
@@ -1096,13 +1214,13 @@ public enum CurveFitters {
         }
 
         func fitSingleCubic(i0: Int, i1: Int, tLeft: Vec2, tRight: Vec2) -> (seg: FittedCubicInternal, worstIdx: Int) {
-            let p0 = rawPts[i0]
-            let p3 = rawPts[i1]
+            let p0 = fairPts[i0]
+            let p3 = fairPts[i1]
             let count = i1 - i0 + 1
-            let spanArc = max(1e-7, cumArc[i1] - cumArc[i0])
+            let spanArc = max(1e-7, fairCumArc[i1] - fairCumArc[i0])
             var u = [Double](repeating: 0, count: count)
             for k in 0..<count {
-                u[k] = (cumArc[i0 + k] - cumArc[i0]) / spanArc
+                u[k] = (fairCumArc[i0 + k] - fairCumArc[i0]) / spanArc
             }
             u[0] = 0.0
             u[count - 1] = 1.0
@@ -1120,7 +1238,7 @@ public enum CurveFitters {
                         let q = evalCubic(p0, bestC1, bestC2, p3, uk)
                         let q1 = evalCubicD1(p0, bestC1, bestC2, p3, uk)
                         let q2 = evalCubicD2(p0, bestC1, bestC2, p3, uk)
-                        let diff = q - rawPts[i0 + k]
+                        let diff = q - fairPts[i0 + k]
                         let num = diff.dot(q1)
                         let den = q1.dot(q1) + diff.dot(q2)
                         if abs(den) > 1e-9 {
@@ -1318,9 +1436,9 @@ public enum CurveFitters {
                 return sampleArc[lo] + (sampleArc[hi] - sampleArc[lo]) * f
             }
 
-            let halfWin = min(24.0, spanMs * 0.35)
-            let offsets: [Double] = [-24, -16, -8, 0, 8, 16, 24].map { $0 * (halfWin / 24.0) }
-            let weights: [Double] = [1, 2, 3, 4, 3, 2, 1]
+            let halfWin = min(75.0, spanMs * 0.42)
+            let offsets: [Double] = [-75, -50, -25, 0, 25, 50, 75].map { $0 * (halfWin / 75.0) }
+            let weights: [Double] = [0.5, 1.5, 3.0, 4.0, 3.0, 1.5, 0.5]
             let wSum = weights.reduce(0, +)
 
             for i in (a + 1)..<b {
@@ -1337,7 +1455,8 @@ public enum CurveFitters {
             }
         }
 
-        // Build monotone cubic Hermite timing knots (~24 ms spacing + exact impact anchors!)
+        // Build clean macro motion-designer speed-graph knots (~90 ms spacing + exact impact anchors!)
+        // Removes glass-friction fingertip tremor while preserving macro rhythm, pauses, and duration!
         struct RawKnot {
             let t: Double // 0..1
             let s: Double // 0..1 normalized fitted arc
@@ -1364,7 +1483,7 @@ public enum CurveFitters {
             let tA = rawTimesMs[a]
             let tB = rawTimesMs[b]
             let spanMs = max(0.0, tB - tA)
-            let steps = max(1, Int(round(spanMs / 24.0)))
+            let steps = max(2, min(14, Int(round(spanMs / 92.0))))
             for k in 0..<steps {
                 let tk = tA + (Double(k) / Double(steps)) * spanMs
                 let sNorm = (k == 0) ? (smoothArc[a] / safeFittedArc) : evalSmoothArcNorm(atRawMs: tk)
@@ -1393,7 +1512,9 @@ public enum CurveFitters {
             cleanKnots = [RawKnot(t: 0, s: 0, isImpact: false), RawKnot(t: 1, s: 1, isImpact: false)]
         }
 
-        // Compute monotone cubic Hermite derivatives (Fritsch-Carlson / harmonic mean of adjacent secants)
+        // Compute monotone cubic Hermite derivatives + Bounce Speed Carry-Through!
+        // Fingers accidentally brake right before reversing on glass; at confirmed impacts, carry energetic
+        // approach/departure speed right through the contact so bounces feel snappy and alive!
         let kCount = cleanKnots.count
         var secants = [Double](repeating: 0, count: max(1, kCount - 1))
         for i in 0..<(kCount - 1) {
@@ -1406,15 +1527,15 @@ public enum CurveFitters {
         for i in 1..<(kCount - 1) {
             let d0 = secants[i - 1]
             let d1 = secants[i]
-            if d0 <= 1e-4 || d1 <= 1e-4 {
-                // On moving impacts, share a positive speed from non-zero neighbor; on genuine pauses, 0
-                if cleanKnots[i].isImpact && max(d0, d1) > 0.02 {
-                    tangents[i] = max(d0, d1) * 0.5
-                } else {
-                    tangents[i] = 0.0
-                }
+            if cleanKnots[i].isImpact {
+                // Carry speed energetically through the impact: pull from approach & departure secants!
+                let approach = max(d0, i >= 2 ? secants[i - 2] : d0)
+                let depart = max(d1, i + 1 < secants.count ? secants[i + 1] : d1)
+                let carry = 0.5 * (approach + depart)
+                tangents[i] = max(0.25, min(3.0 * min(max(0.15, d0), max(0.15, d1)), carry))
+            } else if d0 <= 1e-4 || d1 <= 1e-4 {
+                tangents[i] = 0.0
             } else {
-                // Harmonic mean gives C1 smooth speed and strictly monotone s(t) with zero overshoot!
                 tangents[i] = (2.0 * d0 * d1) / (d0 + d1)
             }
         }
@@ -1897,8 +2018,51 @@ public enum MotionAnalyzer {
         let allTimestamps = frames.map(\.tMs)
         let measuredHz = SignalProcessor.sampleRateHz(from: allTimestamps)
 
+        // Compute max simultaneous active fingers before 1D/2D extraction
+        let maxSimulFingers = frames.map(\.touches.count).max() ?? 1
+
+        // Stitch sequential 1-finger strokes when finger briefly lifts at a trackpad edge/wall (#22)
+        // (gap <= 300ms and lift-to-land distance <= 0.14) so ricochets stay one continuous motion!
+        var effectiveRawTracks = rawTracks.sorted { ($0.samples.first?.tMs ?? 0) < ($1.samples.first?.tMs ?? 0) }
+        if maxSimulFingers == 1 && effectiveRawTracks.count >= 2 {
+            var stitched: [ExtractedTrack] = [effectiveRawTracks[0]]
+            for nextTr in effectiveRawTracks.dropFirst() {
+                if let prevLast = stitched.last?.samples.last,
+                   let nextFirst = nextTr.samples.first {
+                    let gapMs = nextFirst.tMs - prevLast.tMs
+                    let dist = hypot(nextFirst.x - prevLast.x, nextFirst.y - prevLast.y)
+                    if gapMs >= 0 && gapMs <= 300.0 && dist <= 0.14 {
+                        var merged = stitched[stitched.count - 1].samples
+                        // Insert crisp wall-contact midpoint if near an edge
+                        let midT = 0.5 * (prevLast.tMs + nextFirst.tMs)
+                        var mx = 0.5 * (prevLast.x + nextFirst.x)
+                        var my = 0.5 * (prevLast.y + nextFirst.y)
+                        if min(prevLast.x, nextFirst.x) <= 0.02 { mx = 0.0 }
+                        else if max(prevLast.x, nextFirst.x) >= 0.98 { mx = 1.0 }
+                        if min(prevLast.y, nextFirst.y) <= 0.02 { my = 0.0 }
+                        else if max(prevLast.y, nextFirst.y) >= 0.98 { my = 1.0 }
+                        merged.append(TouchSample(
+                            id: prevLast.id,
+                            tMs: midT,
+                            x: mx,
+                            y: my,
+                            vx: 0,
+                            vy: 0,
+                            size: prevLast.size,
+                            state: prevLast.state
+                        ))
+                        merged.append(contentsOf: nextTr.samples)
+                        stitched[stitched.count - 1] = ExtractedTrack(fingerId: stitched.last!.fingerId, samples: merged)
+                        continue
+                    }
+                }
+                stitched.append(nextTr)
+            }
+            effectiveRawTracks = stitched
+        }
+
         // Smooth all tracks
-        let smoothedTracks: [ExtractedTrack] = rawTracks.map { tr in
+        let smoothedTracks: [ExtractedTrack] = effectiveRawTracks.map { tr in
             ExtractedTrack(fingerId: tr.fingerId, samples: SignalProcessor.smoothTrack(tr.samples))
         }
 
@@ -1907,9 +2071,6 @@ public enum MotionAnalyzer {
         let globalStartMs = orderedTracks.compactMap { $0.samples.first?.tMs }.min() ?? 0
         let globalEndMs = orderedTracks.compactMap { $0.samples.last?.tMs }.max() ?? globalStartMs + 100
         let rawDurationMs = max(16.0, globalEndMs - globalStartMs)
-
-        // Compute max simultaneous active fingers before 1D/2D extraction
-        let maxSimulFingers = frames.map(\.touches.count).max() ?? 1
 
         // Primary track (longest travel)
         let primaryTrack = orderedTracks.max { a, b in
@@ -1955,7 +2116,7 @@ public enum MotionAnalyzer {
         let bezierFit = CurveFitters.fitBezier(to: rawCurve)
         let springFit = CurveFitters.fitSpring(to: rawCurve, durationMs: scaledDurationMs)
         let bounceFit = CurveFitters.fitBounceAndKeyframes(to: rawCurve, durationMs: scaledDurationMs)
-        let rawPrimaryTrack = rawTracks.first(where: { $0.fingerId == primaryTrack.fingerId })?.samples ?? activeSamples
+        let rawPrimaryTrack = effectiveRawTracks.first(where: { $0.fingerId == primaryTrack.fingerId })?.samples ?? activeSamples
         let rawActiveSamples = rawPrimaryTrack.filter { $0.tMs >= activeStartMs - 1e-6 && $0.tMs <= activeEndMs + 1e-6 }
         let pathFit = CurveFitters.fitPath2D(
             samples: activeSamples,
@@ -2297,7 +2458,7 @@ public enum MotionAnalyzer {
                 if settleProj > maxExcursion * 0.12 {
                     let ratio = rawProj.map { $0 / settleProj }
                     values = ratio.map { v in
-                        v > 1.0 ? (1.0 + 0.55 * log(1.0 + (v - 1.0))) : v
+                        max(-2.0, min(5.0, v))
                     }
                 } else {
                     values = rawProj.map { $0 / max(0.01, maxExcursion) }

@@ -75,7 +75,7 @@ final class MotionAnalysisTests: XCTestCase {
         let tf = try XCTUnwrap(analysis.fits.transform)
         XCTAssertEqual(tf.anchorX, centerX, accuracy: 0.03)
         XCTAssertEqual(tf.anchorY, centerY, accuracy: 0.03)
-        XCTAssertEqual(tf.endScale, 1.8, accuracy: 0.12)
+        XCTAssertEqual(tf.endScale, 1.41, accuracy: 0.12)
         XCTAssertEqual(tf.totalRotationDeg, 45.0, accuracy: 4.0)
         // Minor midpoint hand wobble should be normalized away
         XCTAssertEqual(tf.translationX, 0.0, accuracy: 0.001)

@@ -61,7 +61,7 @@ public enum GestureHarness {
             name: "2-Finger Pinch Scale",
             expected: .scale,
             frames: makePinchScaleGesture(durationMs: 360),
-            extraCheck: { ($0.fits.transform?.endScale ?? 1.0) > 1.55 }
+            extraCheck: { ($0.fits.transform?.endScale ?? 1.0) > 1.30 }
         ))
 
         results.append(runCase(

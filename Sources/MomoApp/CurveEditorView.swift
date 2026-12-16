@@ -206,8 +206,8 @@ struct CurveEditorView: View {
         HStack(spacing: 6) {
             EditorField(
                 text: model.name,
-                placeholder: "Preset Name",
-                label: "Preset Name",
+                placeholder: "Curve Name",
+                label: "Curve Name",
                 finish: finish,
                 warning: model.isNameInUse ? "Name In Use" : nil,
                 onEdit: { text in
@@ -356,8 +356,8 @@ private struct CurveEditorStage: View {
         }
 
         // Start and target hairlines
-        line(plot.point(t: 0, value: 0), plot.point(t: 1, value: 0), finish.primaryInk.opacity(0.14))
-        line(plot.point(t: 0, value: 1), plot.point(t: 1, value: 1), finish.accentColor.opacity(0.42), dash: [3, 3])
+        line(plot.point(t: 0, value: 0), plot.point(t: 1, value: 0), finish.primaryInk.opacity(0.12))
+        line(plot.point(t: 0, value: 1), plot.point(t: 1, value: 1), finish.primaryInk.opacity(0.22), dash: [3, 3])
     }
 
     private func drawCurve(_ ctx: inout GraphicsContext, plot: PlotGeometry, values: [Double]) {
@@ -366,21 +366,17 @@ private struct CurveEditorStage: View {
             let p = plot.point(t: Double(i) / Double(values.count - 1), value: value)
             if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
         }
-        ctx.drawLayer { glow in
-            glow.addFilter(.blur(radius: 4))
-            glow.stroke(
-                path,
-                with: .color(finish.accentColor.opacity(finish.isLightFinish ? 0.18 : 0.34)),
-                style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round)
-            )
-        }
-        ctx.stroke(path, with: .color(finish.settledCurveInk), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+        ctx.stroke(
+            path,
+            with: .color(finish.settledCurveInk.opacity(0.84)),
+            style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+        )
     }
 
     private func drawRail(_ ctx: inout GraphicsContext, rail: RailGeometry) {
         let groove = CGRect(x: rail.inset - 13, y: rail.y - 2, width: rail.width - (rail.inset - 13) * 2, height: 4)
         ctx.fill(Path(roundedRect: groove, cornerRadius: 2), with: .color(finish.recessedCapsuleFill))
-        for (value, color) in [(0.0, finish.primaryInk.opacity(0.28)), (1.0, finish.accentColor.opacity(0.75))] {
+        for (value, color) in [(0.0, finish.primaryInk.opacity(0.22)), (1.0, finish.primaryInk.opacity(0.38))] {
             let tick = CGRect(x: rail.x(value) - 0.5, y: rail.y - 11, width: 1, height: 22)
             ctx.fill(Path(tick), with: .color(color))
         }
@@ -425,7 +421,7 @@ private struct CurveEditorStage: View {
                 path.move(to: plot.point(t: 1, value: 1))
                 path.addLine(to: p2)
             }
-            .stroke(finish.accentColor.opacity(0.55), style: StrokeStyle(lineWidth: 1.25, lineCap: .round))
+            .stroke(finish.primaryInk.opacity(0.24), style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
 
             handleKnob(.p1).position(p1)
             handleKnob(.p2).position(p2)
@@ -462,25 +458,15 @@ private struct CurveEditorStage: View {
 
     private func handleKnob(_ handle: CurveEditorModel.Handle) -> some View {
         let raised = model.activeHandle == handle || (model.activeHandle == nil && hoveredHandle == handle)
-        return ZStack {
-            SoftHalo(color: finish.accentColor.opacity(raised ? 0.75 : 0.50), diameter: 32)
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: finish.isLightFinish
-                            ? [finish.inkInnerLight, finish.accentColor]
-                            : [finish.inkCore, finish.accentColor],
-                        center: UnitPoint(x: 0.4, y: 0.32),
-                        startRadius: 0,
-                        endRadius: 8
-                    )
-                )
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 0.75))
-                .frame(width: 12, height: 12)
-                .shadow(color: Color.black.opacity(0.35), radius: 2, x: 0, y: 1)
-        }
-        .scaleEffect(raised ? 1.22 : 1)
-        .animation(MotionCurves.hoverSpring, value: raised)
+        return Circle()
+            .fill(finish.primaryInk.opacity(raised ? 0.94 : 0.72))
+            .overlay(
+                Circle()
+                    .strokeBorder(finish.chassisGradient[0].opacity(0.90), lineWidth: 1.25)
+            )
+            .frame(width: 9.5, height: 9.5)
+            .scaleEffect(raised ? 1.18 : 1.0)
+            .animation(MotionCurves.hoverSpring, value: raised)
     }
 
     private func nearestHandle(to location: CGPoint, plot: PlotGeometry) -> CurveEditorModel.Handle? {
@@ -662,12 +648,10 @@ private struct MotionSpecimen: NSViewRepresentable {
 
     final class DotView: SpecimenView {
         override func draw(_ dirtyRect: NSRect) {
-            let halo = NSColor(finish.accentColor).withAlphaComponent(finish.isLightFinish ? 0.45 : 0.60)
-            let center = CGPoint(x: bounds.midX, y: bounds.midY)
-            NSGradient(starting: halo, ending: halo.withAlphaComponent(0))?
-                .draw(fromCenter: center, radius: 2, toCenter: center, radius: 13, options: [])
-            NSColor(finish.isLightFinish ? finish.accentColor : finish.inkCore).setFill()
-            NSBezierPath(ovalIn: CGRect(x: bounds.midX - 3.5, y: bounds.midY - 3.5, width: 7, height: 7)).fill()
+            NSColor(finish.chassisGradient[0]).withAlphaComponent(0.92).setFill()
+            NSBezierPath(ovalIn: CGRect(x: bounds.midX - 4.0, y: bounds.midY - 4.0, width: 8.0, height: 8.0)).fill()
+            NSColor(finish.primaryInk).withAlphaComponent(0.88).setFill()
+            NSBezierPath(ovalIn: CGRect(x: bounds.midX - 2.75, y: bounds.midY - 2.75, width: 5.5, height: 5.5)).fill()
         }
     }
 
@@ -709,17 +693,6 @@ private struct MotionSpecimen: NSViewRepresentable {
 }
 
 // MARK: - Editor Hardware Primitives
-
-private struct SoftHalo: View {
-    let color: Color
-    let diameter: CGFloat
-
-    var body: some View {
-        Circle()
-            .fill(RadialGradient(colors: [color, color.opacity(0)], center: .center, startRadius: 2, endRadius: diameter * 0.5))
-            .frame(width: diameter, height: diameter)
-    }
-}
 
 private struct RecessedWell: View {
     let finish: MacBookFinish

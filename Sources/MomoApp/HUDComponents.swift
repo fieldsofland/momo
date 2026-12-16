@@ -1,14 +1,14 @@
 import SwiftUI
 import AppKit
 
-// MARK: - Orbit Brand Mark (Machined Silver Companion Icon for Standby Pill & Menu Bar)
+// MARK: - Orbit Brand Mark (14 pt Companion Icon for Standby Pill & Menu Bar)
 
 public struct OrbitMarkView: View {
     public let finish: MacBookFinish?
     public let size: CGFloat
     public let monochrome: Bool
 
-    public init(finish: MacBookFinish? = nil, size: CGFloat = 15, monochrome: Bool = false) {
+    public init(finish: MacBookFinish? = nil, size: CGFloat = 14, monochrome: Bool = false) {
         self.finish = finish
         self.size = size
         self.monochrome = monochrome
@@ -16,97 +16,35 @@ public struct OrbitMarkView: View {
 
     public var body: some View {
         Canvas { ctx, sz in
-            let s = min(sz.width, sz.height)
             let cx = sz.width * 0.5
             let cy = sz.height * 0.5
+            let rx = sz.width * 0.38
+            let ry = sz.height * 0.225
+            let ringStroke = max(1.15, sz.width * 0.095)
+            let orbR = max(1.35, sz.width * 0.115)
+
+            ctx.translateBy(x: cx, y: cy)
+            ctx.rotate(by: .degrees(-32))
+
+            let track = Path(ellipseIn: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
+            let ringColor: Color = monochrome
+                ? Color.primary
+                : (finish?.primaryInk.opacity(0.68) ?? Color.white.opacity(0.72))
+            ctx.stroke(track, with: .color(ringColor), style: StrokeStyle(lineWidth: ringStroke, lineCap: .round))
+
+            let warmOrb = Path(ellipseIn: CGRect(x: rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2))
+            let coolOrb = Path(ellipseIn: CGRect(x: -rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2))
 
             if monochrome {
-                let rx = s * 0.38
-                let ry = s * 0.225
-                let ringStroke = max(1.15, s * 0.095)
-                let orbR = max(1.35, s * 0.115)
-                ctx.translateBy(x: cx, y: cy)
-                ctx.rotate(by: .degrees(-32))
-                let track = Path(ellipseIn: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
-                ctx.stroke(track, with: .color(.primary), style: StrokeStyle(lineWidth: ringStroke, lineCap: .round))
-                ctx.fill(Path(ellipseIn: CGRect(x: rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2)), with: .color(.primary))
-                ctx.fill(Path(ellipseIn: CGRect(x: -rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2)), with: .color(.primary))
-                return
+                ctx.fill(warmOrb, with: .color(.primary))
+                ctx.fill(coolOrb, with: .color(.primary))
+            } else if finish?.isLightFinish == true {
+                ctx.fill(warmOrb, with: .color(Color(red: 0.56, green: 0.40, blue: 0.24)))
+                ctx.fill(coolOrb, with: .color(Color(red: 0.28, green: 0.34, blue: 0.42)))
+            } else {
+                ctx.fill(warmOrb, with: .color(Color(red: 1.00, green: 0.85, blue: 0.64)))
+                ctx.fill(coolOrb, with: .color(Color(red: 0.76, green: 0.91, blue: 1.00)))
             }
-
-            // Machined Silver squircle tile (1:1 miniature of Option C AppIcon)
-            let tileRect = CGRect(x: (sz.width - s) * 0.5, y: (sz.height - s) * 0.5, width: s, height: s)
-            let tilePath = Path(roundedRect: tileRect, cornerRadius: s * 0.25, style: .continuous)
-            ctx.fill(
-                tilePath,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        Color(red: 0.93, green: 0.94, blue: 0.95),
-                        Color(red: 0.78, green: 0.80, blue: 0.83),
-                        Color(red: 0.67, green: 0.69, blue: 0.73),
-                    ]),
-                    startPoint: CGPoint(x: tileRect.minX, y: tileRect.minY),
-                    endPoint: CGPoint(x: tileRect.maxX, y: tileRect.maxY)
-                )
-            )
-            ctx.stroke(tilePath, with: .color(Color.white.opacity(0.45)), lineWidth: 0.5)
-
-            // Recessed dark graphite orbital groove + silver center island
-            ctx.translateBy(x: cx, y: cy)
-            ctx.rotate(by: .degrees(-38))
-
-            let outerRx = s * 0.41
-            let outerRy = s * 0.23
-            let groovePath = Path(ellipseIn: CGRect(x: -outerRx, y: -outerRy, width: outerRx * 2, height: outerRy * 2))
-            ctx.fill(groovePath, with: .color(Color(red: 0.21, green: 0.22, blue: 0.24)))
-
-            let innerRx = s * 0.27
-            let innerRy = s * 0.13
-            let islandPath = Path(ellipseIn: CGRect(x: -innerRx, y: -innerRy, width: innerRx * 2, height: innerRy * 2))
-            ctx.fill(
-                islandPath,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        Color(red: 0.90, green: 0.91, blue: 0.93),
-                        Color(red: 0.72, green: 0.74, blue: 0.78),
-                    ]),
-                    startPoint: CGPoint(x: -innerRx, y: -innerRy),
-                    endPoint: CGPoint(x: innerRx, y: innerRy)
-                )
-            )
-
-            // Warm ivory-pearl sphere (top-right along orbit) + cool chrome-silver sphere (bottom-left)
-            let orbDist = s * 0.34
-            let orbR = max(1.35, s * 0.105)
-            let pearlCenter = CGPoint(x: orbDist, y: 0)
-            let pearlRect = CGRect(x: pearlCenter.x - orbR, y: pearlCenter.y - orbR, width: orbR * 2, height: orbR * 2)
-            ctx.fill(
-                Path(ellipseIn: pearlRect),
-                with: .radialGradient(
-                    Gradient(colors: [
-                        Color(red: 1.00, green: 0.99, blue: 0.95),
-                        Color(red: 0.87, green: 0.84, blue: 0.76),
-                    ]),
-                    center: CGPoint(x: pearlCenter.x - orbR * 0.25, y: pearlCenter.y - orbR * 0.25),
-                    startRadius: 0,
-                    endRadius: orbR * 1.15
-                )
-            )
-
-            let chromeCenter = CGPoint(x: -orbDist, y: 0)
-            let chromeRect = CGRect(x: chromeCenter.x - orbR, y: chromeCenter.y - orbR, width: orbR * 2, height: orbR * 2)
-            ctx.fill(
-                Path(ellipseIn: chromeRect),
-                with: .radialGradient(
-                    Gradient(colors: [
-                        Color(red: 0.95, green: 0.97, blue: 1.00),
-                        Color(red: 0.56, green: 0.62, blue: 0.70),
-                    ]),
-                    center: CGPoint(x: chromeCenter.x - orbR * 0.25, y: chromeCenter.y - orbR * 0.25),
-                    startRadius: 0,
-                    endRadius: orbR * 1.15
-                )
-            )
         }
         .frame(width: size, height: size)
     }
@@ -141,11 +79,13 @@ public struct OrbitMarkView: View {
 // MARK: - HugeIcons Rounded-Stroke Vector Glyphs
 
 public enum HugeIconKind {
+    case settings, back
     case draw      // HugeIcons pencil-edit
     case redo      // HugeIcons rotate-left
     case presets   // HugeIcons preference-horizontal (sliders)
     case collapse  // HugeIcons minus-sign
     case plus      // HugeIcons plus-sign
+    case loop      // HugeIcons repeat
 }
 
 public struct HugeIcon: View {
@@ -170,6 +110,26 @@ public struct HugeIcon: View {
             let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
 
             switch kind {
+            case .back:
+                var arrow = Path()
+                arrow.move(to: pt(15.5, 4.5))
+                arrow.addLine(to: pt(8, 12))
+                arrow.addLine(to: pt(15.5, 19.5))
+                ctx.stroke(arrow, with: .foreground, style: style)
+
+            case .settings:
+                var gear = Path()
+                for tooth in 0..<8 {
+                    for (offset, radius) in [(-0.34, 8.0), (-0.19, 10.3), (0.19, 10.3), (0.34, 8.0)] {
+                        let angle = (Double(tooth) + offset) * .pi / 4
+                        let point = pt(12 + radius * cos(angle), 12 + radius * sin(angle))
+                        if gear.isEmpty { gear.move(to: point) } else { gear.addLine(to: point) }
+                    }
+                }
+                gear.closeSubpath()
+                gear.addEllipse(in: CGRect(origin: pt(8.75, 8.75), size: CGSize(width: 6.5 * s, height: 6.5 * s)))
+                ctx.stroke(gear, with: .foreground, style: style)
+
             case .draw:
                 // Clean HugeIcons pencil-edit outline
                 var bodyPath = Path()
@@ -233,6 +193,26 @@ public struct HugeIcon: View {
                 p.move(to: pt(5.0, 12.0))
                 p.addLine(to: pt(19.0, 12.0))
                 ctx.stroke(p, with: .foreground, style: style)
+
+            case .loop:
+                // Two opposing arrows around a rounded track
+                var top = Path()
+                top.move(to: pt(4.0, 11.5))
+                top.addCurve(to: pt(9.0, 6.5), control1: pt(4.0, 8.7), control2: pt(6.2, 6.5))
+                top.addLine(to: pt(20.0, 6.5))
+                top.move(to: pt(16.8, 3.2))
+                top.addLine(to: pt(20.0, 6.5))
+                top.addLine(to: pt(16.8, 9.8))
+                ctx.stroke(top, with: .foreground, style: style)
+
+                var bottom = Path()
+                bottom.move(to: pt(20.0, 12.5))
+                bottom.addCurve(to: pt(15.0, 17.5), control1: pt(20.0, 15.3), control2: pt(17.8, 17.5))
+                bottom.addLine(to: pt(4.0, 17.5))
+                bottom.move(to: pt(7.2, 14.2))
+                bottom.addLine(to: pt(4.0, 17.5))
+                bottom.addLine(to: pt(7.2, 20.8))
+                ctx.stroke(bottom, with: .foreground, style: style)
             }
         }
         .frame(width: size, height: size)
@@ -346,23 +326,15 @@ public struct FactMachineCheckShape: Shape {
     }
 }
 
-/// Recessed lower-left duration capsule: shows ONLY clean tabular `ms`, smoothly expands ~20 pt on paste
-/// dispatch to draw the animated FactMachine checkmark, then collapses quietly back to `ms`.
-public struct DurationStatusCapsule: View {
-    public let durationMs: Int
-    public let showCheck: Bool
-    public let checkProgress: Double
-    public let finish: MacBookFinish
+/// Expands beside the tabular duration while the clipboard confirmation is visible.
+struct DurationStatusCapsule: View {
+    let durationMs: Int
+    var label = ""
+    var progress: Double = 0
+    let finish: MacBookFinish
 
-    public init(durationMs: Int, showCheck: Bool, checkProgress: Double, finish: MacBookFinish) {
-        self.durationMs = durationMs
-        self.showCheck = showCheck
-        self.checkProgress = checkProgress
-        self.finish = finish
-    }
-
-    public var body: some View {
-        HStack(spacing: showCheck ? 6 : 0) {
+    var body: some View {
+        HStack(spacing: 7) {
             HStack(spacing: 1.5) {
                 Text("\(max(0, durationMs))")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -372,25 +344,9 @@ public struct DurationStatusCapsule: View {
                     .foregroundStyle(finish.primaryInk.opacity(0.55))
             }
 
-            if showCheck {
-                ZStack {
-                    Circle()
-                        .fill(finish.checkInk.opacity(finish.isLightFinish ? 0.14 : 0.13))
-                        .overlay(
-                            Circle()
-                                .strokeBorder(finish.specularTopHighlight.opacity(0.35), lineWidth: 0.5)
-                        )
-                        .frame(width: 15, height: 15)
-
-                    FactMachineCheckShape()
-                        .trim(from: 0, to: CGFloat(max(0, min(1, checkProgress))))
-                        .stroke(
-                            finish.checkInk,
-                            style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
-                        )
-                        .frame(width: 11, height: 11)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            if !label.isEmpty {
+                CopyFeedbackBadge(label: label, progress: progress, finish: finish)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .leading)))
             }
         }
         .padding(.horizontal, 9)
@@ -415,7 +371,8 @@ public struct DurationStatusCapsule: View {
                     )
             }
         )
-        .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26), value: showCheck)
+        .overlay { if !label.isEmpty { ClipboardSheen(progress: progress) } }
+        .animation(MotionCurves.contentReveal, value: label.isEmpty)
     }
 }
 

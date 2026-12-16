@@ -97,7 +97,8 @@ public final class HUDController: NSObject {
     private let hotkeyGuard = HotkeyAndGestureGuard()
     private let springSnapper = WindowSpringSnapper()
 
-    private let panelSize = CGSize(width: 416, height: 348)
+    private let panelSize = CGSize(width: 416, height: 404)
+    private let clipboard = ClipboardDelivery()
     private let shadowInset: CGFloat = 28
     private let edgePadding: CGFloat = 20
 
@@ -105,6 +106,7 @@ public final class HUDController: NSObject {
     private var hostingView: PassthroughHostingView<HUDRootView>?
     private var localKeyMonitor: Any?
     private var stateCancellable: AnyCancellable?
+    private var editorCancellable: AnyCancellable?
     private var accessCheckTimer: Timer?
     private var screenFollowTimer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -143,6 +145,7 @@ public final class HUDController: NSObject {
             backing: .buffered,
             defer: false
         )
+        panel.becomesKeyOnlyIfNeeded = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -167,7 +170,7 @@ public final class HUDController: NSObject {
         // Allow dragging the pill or menu smoothly along screen edges (don't fight trackpad pointer drags while armed/recording)
         hosting.canStartWindowDrag = { [weak self] in
             guard let self else { return false }
-            return self.state.phase == .standby || self.state.phase == .menu
+            return self.state.phase == .standby || self.state.phase == .menu || self.state.phase == .settings
         }
 
         hosting.onDragMoved = { [weak self] nextOrigin in
@@ -236,8 +239,16 @@ public final class HUDController: NSObject {
             self?.hotkeyGuard.setHotkey(choice)
         }
 
-        state.onPasteJSONIntoActiveApp = { [weak self] analysis, collapseAfter in
-            self?.pasteCompactJSONIntoActiveTextBox(analysis, collapseAfter: collapseAfter) ?? false
+        state.onDeliverOutput = { [weak self] analysis, mode in
+            guard let self else { return nil }
+            let preset = self.state.presets.first(where: { $0.id == analysis.id })
+            let payload = RichClipboardPayload.build(
+                for: analysis,
+                preset: preset,
+                format: self.state.preferences.copyFormat,
+                preferences: self.state.preferences
+            )
+            return self.clipboard.deliver(payload, mode: mode, previousApp: self.previousApp)
         }
 
         hotkeyGuard.onEvent = { [weak self] event in
@@ -252,15 +263,13 @@ public final class HUDController: NSObject {
                 case .pushToTalkUp:
                     self.state.endPushToTalk()
                 case .openMenu:
-                    if self.state.phase == .menu {
+                    if self.state.phase == .menu || self.state.phase == .settings {
                         self.state.enterStandby()
                     } else {
                         self.captureFrontmostAppIfExternal()
                         self.followActiveScreenIfNeeded(forceImmediate: true)
                         self.panel?.orderFrontRegardless()
                         self.state.openMenu()
-                        self.panel?.makeKey()
-                        NSApp.activate(ignoringOtherApps: true)
                     }
                 case .lockEngaged:
                     self.captureFrontmostAppIfExternal()
@@ -280,6 +289,18 @@ public final class HUDController: NSObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _ in
                 self?.updateHUDHitRectForGestureGuard()
+            }
+
+        // The editor has text fields, so the panel has to become key for typing to land in them
+        editorCancellable = state.$phase
+            .removeDuplicates()
+            .filter { $0 == .editor }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.captureFrontmostAppIfExternal()
+                self.panel?.makeKey()
+                NSApp.activate(ignoringOtherApps: true)
             }
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -492,7 +513,50 @@ public final class HUDController: NSObject {
         hotkeyGuard.updateHUDWindowFrame(screenRect)
     }
 
+    /// Keys while the curve editor is open. Text fields receive everything except Escape.
+    private func handleEditorKey(_ event: NSEvent) -> Bool {
+        if event.keyCode == 53 { // Escape
+            state.closeEditor()
+            return true
+        }
+        let isTyping = panel?.firstResponder is NSTextView
+
+        if event.modifierFlags.contains(.command) {
+            // An accessory app has no Edit menu, so nothing else routes the standard editing shortcuts
+            let action: Selector
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "v": action = #selector(NSText.paste(_:))
+            case "c": action = #selector(NSText.copy(_:))
+            case "x": action = #selector(NSText.cut(_:))
+            case "a": action = #selector(NSText.selectAll(_:))
+            default: return false
+            }
+            if isTyping {
+                return NSApp.sendAction(action, to: nil, from: nil)
+            }
+            if action == #selector(NSText.paste(_:)), let text = NSPasteboard.general.string(forType: .string) {
+                return state.editor.applyPastedCurve(text)
+            }
+            return false
+        }
+        if isTyping { return false }
+
+        switch event.keyCode {
+        case 36, 76: // Return
+            state.saveEditor()
+            return true
+        case 49: // Space
+            state.editor.replay()
+            return true
+        default:
+            return false
+        }
+    }
+
     private func handleLocalKey(_ event: NSEvent) -> Bool {
+        if state.phase == .editor {
+            return handleEditorKey(event)
+        }
         switch event.keyCode {
         case 53: // Escape
             state.handleEscape()
@@ -528,46 +592,5 @@ public final class HUDController: NSObject {
             return
         }
         previousApp = front
-    }
-
-    private func pasteCompactJSONIntoActiveTextBox(_ analysis: MotionAnalysis, collapseAfter: Bool) -> Bool {
-        _ = collapseAfter
-        // Clean, readable single-line motion chip (never wrecks prompts!) with full take ID for MCP `get_take`
-        let chipText = analysis.promptReference
-        let pb = NSPasteboard.general
-        let savedClipboard = pb.string(forType: .string)
-
-        pb.clearContents()
-        pb.setString(chipText, forType: .string)
-
-        guard HotkeyAndGestureGuard.isAccessibilityGranted else {
-            return false
-        }
-
-        if NSApp.isActive, let targetApp = previousApp {
-            targetApp.activate(options: [])
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-            let src = CGEventSource(stateID: .hidSystemState)
-            let vKey: CGKeyCode = 9
-            if let down = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: true),
-               let up = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: false) {
-                down.flags = .maskCommand
-                up.flags = .maskCommand
-                down.post(tap: .cghidEventTap)
-                up.post(tap: .cghidEventTap)
-            }
-
-            if let previousText = savedClipboard {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
-                    if pb.string(forType: .string) == chipText {
-                        pb.clearContents()
-                        pb.setString(previousText, forType: .string)
-                    }
-                }
-            }
-        }
-        return true
     }
 }

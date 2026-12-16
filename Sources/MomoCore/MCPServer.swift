@@ -7,12 +7,15 @@ public final class MCPServer: @unchecked Sendable {
 
     private let recordHandler: RecordMotionHandler
     private let takeStore: TakeStore
+    private let presetStore: PresetStore
 
     public init(
         takeStore: TakeStore = TakeStore(),
+        presetStore: PresetStore = PresetStore(),
         recordHandler: @escaping RecordMotionHandler
     ) {
         self.takeStore = takeStore
+        self.presetStore = presetStore
         self.recordHandler = recordHandler
     }
 
@@ -146,7 +149,8 @@ public final class MCPServer: @unchecked Sendable {
                 return toolResult(id: id, text: "Missing required argument: id", isError: true)
             }
             do {
-                let analysis = try takeStore.load(id: takeId)
+                // Preset chips carry a preset id, so resolve those here too
+                let analysis = try presetStore.preset(id: takeId)?.toAnalysis() ?? takeStore.load(id: takeId)
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let data = try encoder.encode(analysis)
@@ -177,9 +181,101 @@ public final class MCPServer: @unchecked Sendable {
             }
             return toolResult(id: id, text: String(decoding: data, as: UTF8.self), isError: false)
 
+        case "list_presets":
+            do {
+                // Surface an unreadable file instead of reporting an empty library
+                let presets = PresetStore.builtInPresets + (try presetStore.readUserPresets())
+                return toolResult(id: id, text: prettyJSON(presets.map { presetPayload($0) }), isError: false)
+            } catch {
+                return toolResult(id: id, text: error.localizedDescription, isError: true)
+            }
+
+        case "add_preset":
+            do {
+                let saved = try presetStore.upsert(PresetArguments(args).makePreset())
+                let snippets = saved.preset.toAnalysis().snippets
+                let payload: [String: Any] = [
+                    "action": saved.created ? "created" : "updated",
+                    "preset": presetPayload(saved.preset),
+                    "promptReference": saved.preset.promptReference,
+                    "snippets": [
+                        "css": snippets.css,
+                        "framerMotion": snippets.framerMotion,
+                        "swiftUI": snippets.swiftUI,
+                        "reanimated": snippets.reanimated,
+                        "remotion": snippets.remotion,
+                        "afterEffects": snippets.afterEffects
+                    ]
+                ]
+                return toolResult(id: id, text: prettyJSON(payload), isError: false)
+            } catch {
+                return toolResult(id: id, text: "Could not save preset: \(error.localizedDescription)", isError: true)
+            }
+
+        case "delete_preset":
+            let key = [args["id"], args["name"]]
+                .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            guard let key else {
+                return toolResult(id: id, text: "Missing required argument: id or name", isError: true)
+            }
+            do {
+                let removed = try presetStore.delete(idOrName: key)
+                return toolResult(id: id, text: prettyJSON(["deleted": presetPayload(removed)]), isError: false)
+            } catch {
+                return toolResult(id: id, text: "Could not delete preset: \(error.localizedDescription)", isError: true)
+            }
+
         default:
             return toolResult(id: id, text: "Unknown tool: \(name)", isError: true)
         }
+    }
+
+    private func presetPayload(_ preset: MotionPreset) -> [String: Any] {
+        var payload: [String: Any] = [
+            "id": preset.id,
+            "name": preset.name,
+            "family": preset.family,
+            "kind": preset.model == .spring ? "spring" : "easing",
+            "isBuiltIn": preset.isBuiltIn,
+            "promptReference": preset.promptReference
+        ]
+        if let durationMs = preset.durationMs {
+            payload["durationMs"] = decimal(durationMs, places: 1)
+        }
+        if preset.model == .spring, let spring = preset.spring {
+            let physics = SpringPhysics(spring)
+            payload["spring"] = [
+                "stiffness": decimal(spring.stiffness),
+                "damping": decimal(spring.damping),
+                "mass": decimal(spring.mass),
+                "initialVelocity": decimal(spring.initialVelocity),
+                "response": decimal(physics.response),
+                "dampingFraction": decimal(physics.dampingRatio),
+                "bounce": decimal(physics.bounce),
+                "settleDurationMs": decimal(physics.settleDurationMs(), places: 0)
+            ]
+        } else if let bezier = preset.bezier {
+            payload["easing"] = [
+                "cubicBezier": [bezier.x1, bezier.y1, bezier.x2, bezier.y2].map { decimal($0) },
+                "css": bezier.css
+            ]
+        }
+        if let source = preset.source { payload["source"] = source }
+        if let notes = preset.notes { payload["notes"] = notes }
+        return payload
+    }
+
+    /// Rounded decimal that serializes as `0.36` rather than `0.35999999999999999`.
+    private func decimal(_ value: Double, places: Int = 4) -> NSDecimalNumber {
+        NSDecimalNumber(string: String(format: "%.\(places)f", value), locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private func prettyJSON(_ object: Any) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else {
+            return "{}"
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func toolResult(id: Any, text: String, isError: Bool) -> String {
@@ -235,13 +331,13 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "get_take",
-                "description": "Retrieve the complete timing, curve/spring/keyframe fits, and code snippets for a saved take ID.",
+                "description": "Retrieve the complete timing, curve/spring/keyframe fits, and code snippets for a saved take ID or preset ID.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "id": [
                             "type": "string",
-                            "description": "Take UUID from list_takes or record_motion."
+                            "description": "Take ID from list_takes or record_motion, or a preset ID from list_presets."
                         ]
                     ],
                     "required": ["id"]
@@ -268,6 +364,74 @@ public final class MCPServer: @unchecked Sendable {
                         ]
                     ],
                     "required": ["frames"]
+                ]
+            ],
+            [
+                "name": "list_presets",
+                "description": "List every built-in and custom motion preset with its full easing or spring parameters, duration, and prompt reference.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [String: Any]()
+                ]
+            ],
+            [
+                "name": "add_preset",
+                "description": "Import an easing curve or spring from any codebase into Momo, or update the custom preset with the same id or name (case-insensitive). It appears in the running HUD immediately. Easing: pass cubicBezier, bezier, or x1/y1/x2/y2. Spring: pass stiffness + damping, SwiftUI response + dampingFraction, or SwiftUI duration + bounce. Returns the saved preset, its prompt reference, and code snippets.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "name": [
+                            "type": "string",
+                            "description": "Preset name in Title Case, e.g. \"Modal Spring\"."
+                        ],
+                        "id": [
+                            "type": "string",
+                            "description": "Optional id of an existing custom preset to update or rename."
+                        ],
+                        "kind": [
+                            "type": "string",
+                            "enum": ["easing", "spring"],
+                            "description": "Inferred from the other parameters when omitted."
+                        ],
+                        "cubicBezier": [
+                            "type": "string",
+                            "description": "\"cubic-bezier(0.22, 1, 0.36, 1)\", \"0.22, 1, 0.36, 1\", or a CSS keyword such as \"ease-out\"."
+                        ],
+                        "bezier": [
+                            "type": "array",
+                            "items": ["type": "number"],
+                            "minItems": 4,
+                            "maxItems": 4,
+                            "description": "[x1, y1, x2, y2]"
+                        ],
+                        "x1": ["type": "number", "minimum": 0, "maximum": 1],
+                        "y1": ["type": "number"],
+                        "x2": ["type": "number", "minimum": 0, "maximum": 1],
+                        "y2": ["type": "number"],
+                        "stiffness": ["type": "number", "description": "Spring stiffness. Requires damping."],
+                        "damping": ["type": "number", "description": "Spring damping coefficient. Requires stiffness."],
+                        "mass": ["type": "number", "description": "Spring mass (default 1.0)."],
+                        "initialVelocity": ["type": "number", "description": "Launch velocity in travel lengths per second (default 0.0)."],
+                        "response": ["type": "number", "description": "SwiftUI spring response in seconds. Requires dampingFraction."],
+                        "dampingFraction": ["type": "number", "description": "SwiftUI damping fraction (1.0 is critically damped). Requires response."],
+                        "duration": ["type": "number", "description": "Seconds. With bounce, the SwiftUI perceptual spring duration. With a cubic-bezier, the animation duration."],
+                        "bounce": ["type": "number", "description": "SwiftUI spring bounce between -1 and 1. Requires duration."],
+                        "durationMs": ["type": "number", "description": "Optional playback duration in milliseconds. Omit for pure duration-free easing curves; springs default to their computed settle time."],
+                        "source": ["type": "string", "description": "Where it came from, e.g. \"src/motion/tokens.ts:24\"."],
+                        "notes": ["type": "string", "description": "Optional usage notes."]
+                    ],
+                    "required": ["name"]
+                ]
+            ],
+            [
+                "name": "delete_preset",
+                "description": "Delete a custom preset by id or by case-insensitive name. Built-in presets cannot be deleted.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "id": ["type": "string", "description": "Preset id from list_presets. Takes precedence over name."],
+                        "name": ["type": "string", "description": "Preset name."]
+                    ]
                 ]
             ]
         ]

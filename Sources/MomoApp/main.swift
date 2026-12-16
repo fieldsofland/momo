@@ -40,7 +40,8 @@ func printUsage() {
           One-shot capture: pops up the corner HUD, outputs fitted motion data to stdout on Return.
 
       momo mcp
-          Start the local stdio MCP server (record_motion, list_takes, get_take, analyze_motion).
+          Start the local stdio MCP server (record_motion, list_takes, get_take, analyze_motion,
+          list_presets, add_preset, delete_preset).
 
       momo list
           List recent saved takes in ~/.momo/takes/.

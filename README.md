@@ -9,7 +9,8 @@ Use your MacBook Force Touch trackpad to physically perform easing curves, sprin
 - **MacBook Pro Hardware Finishes:** Chamfered anodized aluminum shell with fine metallic grain and recessed etched glass matching **Space Gray**, **Space Black**, **Midnight**, **Starlight**, and **Silver**.
 - **Magic Morph & Contextual Specimens:** Raw hand-drawn gestures visibly morph into smooth tangential curves or silky 2D paths before blooming into a matching visual specimen (floating modal for position paths, sliding card for easing, sheet for springs, dropping card for bounces, rotating dial for rotation, scaling frame for scale, stacked cards for multi-finger stagger).
 - **Curated + Personal Presets:** Built-in tangential motion presets plus 1-click saving of your own trackpad captures (`~/.momo/presets.json`).
-- **Clean Prompt Chips + Local MCP Server:** Auto-pastes a readable 1-line `[motion: ... | id:mo_xxxxxx]` reference chip into your active text box while saving complete timing, keyframe, and 2D trajectory JSON locally for MCP agents (`record_motion`, `get_take`, `list_takes`, `analyze_motion`).
+- **Easing & Spring Editor:** Press `+` in the Presets drawer (or the pencil on any custom preset) to drag Bezier handles, tune spring physics, and feel the motion live. Paste a `cubic-bezier(...)` into any field to load it.
+- **Clean Prompt Chips + Local MCP Server:** Auto-pastes a readable 1-line `[motion: ... | id:mo_xxxxxx]` reference chip into your active text box while saving complete timing, keyframe, and 2D trajectory JSON locally for MCP agents (`record_motion`, `get_take`, `list_takes`, `analyze_motion`, `list_presets`, `add_preset`, `delete_preset`).
 
 ## Quick Start
 
@@ -39,6 +40,17 @@ swift build -c release
 
 # Start the local stdio MCP server
 ./.build/release/momo mcp
+```
+
+### Importing Curves From a Codebase
+
+Any MCP agent can add easings and springs to Momo with `add_preset`. They appear in the running HUD right away. Saving again with the same name or `id` updates the preset.
+
+```json
+{ "name": "Sheet Out", "cubicBezier": "cubic-bezier(0.22, 1, 0.36, 1)", "durationMs": 320 }
+{ "name": "Modal Spring", "stiffness": 320, "damping": 26, "mass": 1 }
+{ "name": "Drawer Spring", "response": 0.35, "dampingFraction": 0.85 }
+{ "name": "Playful Spring", "duration": 0.5, "bounce": 0.3 }
 ```
 
 See [DESIGN.md](DESIGN.md) for Momo's animation and interaction philosophy.

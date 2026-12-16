@@ -223,6 +223,7 @@ public struct BounceFit: Codable, Sendable, Equatable {
     public let cssLinear: String
     public let rmse: Double
     public let rSquared: Double
+    public let isFloorBounce: Bool
 
     public init(
         bounceCount: Int,
@@ -230,7 +231,8 @@ public struct BounceFit: Codable, Sendable, Equatable {
         keyframes: [Keyframe1D],
         cssLinear: String,
         rmse: Double,
-        rSquared: Double
+        rSquared: Double,
+        isFloorBounce: Bool = true
     ) {
         self.bounceCount = bounceCount
         self.peakOvershoot = peakOvershoot
@@ -238,6 +240,52 @@ public struct BounceFit: Codable, Sendable, Equatable {
         self.cssLinear = cssLinear
         self.rmse = rmse
         self.rSquared = rSquared
+        self.isFloorBounce = isFloorBounce
+    }
+}
+
+public struct CubicBezierSegment2D: Codable, Sendable, Equatable {
+    public let p0x: Double
+    public let p0y: Double
+    public let c1x: Double
+    public let c1y: Double
+    public let c2x: Double
+    public let c2y: Double
+    public let p3x: Double
+    public let p3y: Double
+    public let startArc: Double
+    public let endArc: Double
+
+    public init(
+        p0x: Double, p0y: Double,
+        c1x: Double, c1y: Double,
+        c2x: Double, c2y: Double,
+        p3x: Double, p3y: Double,
+        startArc: Double = 0,
+        endArc: Double = 0
+    ) {
+        self.p0x = p0x; self.p0y = p0y
+        self.c1x = c1x; self.c1y = c1y
+        self.c2x = c2x; self.c2y = c2y
+        self.p3x = p3x; self.p3y = p3y
+        self.startArc = startArc
+        self.endArc = endArc
+    }
+}
+
+public struct PathTimingKnot: Codable, Sendable, Equatable {
+    public let t: Double
+    public let tMs: Double
+    public let s: Double
+    public let dsdt: Double
+    public let isImpact: Bool
+
+    public init(t: Double, tMs: Double, s: Double, dsdt: Double, isImpact: Bool = false) {
+        self.t = t
+        self.tMs = tMs
+        self.s = s
+        self.dsdt = dsdt
+        self.isImpact = isImpact
     }
 }
 
@@ -263,29 +311,47 @@ public struct PathKeyframe2D: Codable, Sendable, Equatable {
 
 public struct PathFit: Codable, Sendable, Equatable {
     public let arcLength: Double
+    public let fittedArcLength: Double
     public let linearity: Double
     public let maxPerpDeviation: Double
     public let minorSpan: Double
     public let aspect2D: Double
+    public let maxSpatialError: Double
+    public let svgPath: String
+    public let cubicSegments: [CubicBezierSegment2D]
+    public let timingKnots: [PathTimingKnot]
+    public let impactTimesMs: [Double]
     public let keyframes: [PathKeyframe2D]
     public let sampledPoints: [PathKeyframe2D]
     public let rawPoints: [PathKeyframe2D]
 
     public init(
         arcLength: Double,
+        fittedArcLength: Double? = nil,
         linearity: Double,
         maxPerpDeviation: Double,
         minorSpan: Double = 0,
         aspect2D: Double = 0,
+        maxSpatialError: Double = 0,
+        svgPath: String = "",
+        cubicSegments: [CubicBezierSegment2D] = [],
+        timingKnots: [PathTimingKnot] = [],
+        impactTimesMs: [Double] = [],
         keyframes: [PathKeyframe2D],
         sampledPoints: [PathKeyframe2D],
         rawPoints: [PathKeyframe2D] = []
     ) {
         self.arcLength = arcLength
+        self.fittedArcLength = fittedArcLength ?? arcLength
         self.linearity = linearity
         self.maxPerpDeviation = maxPerpDeviation
         self.minorSpan = minorSpan
         self.aspect2D = aspect2D
+        self.maxSpatialError = maxSpatialError
+        self.svgPath = svgPath
+        self.cubicSegments = cubicSegments
+        self.timingKnots = timingKnots
+        self.impactTimesMs = impactTimesMs
         self.keyframes = keyframes
         self.sampledPoints = sampledPoints
         self.rawPoints = rawPoints.isEmpty ? sampledPoints : rawPoints
@@ -580,13 +646,26 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
                 "dampingRatio": round(fits.spring.dampingRatio * 1000) / 1000
             ]
         case .bounce, .keyframes, .raw:
-            payload["cssLinear"] = fits.bounce.cssLinear
-            payload["keyframes"] = fits.bounce.keyframes.map { kf in
-                [
-                    "t": round(kf.t * 1000) / 1000,
-                    "tMs": Int(round(kf.tMs)),
-                    "value": round(kf.value * 1000) / 1000
-                ]
+            if detectedKind == .path, let path = fits.path {
+                payload["svgPath"] = path.svgPath
+                payload["cubicSegments"] = path.cubicSegments.count
+                payload["impactTimesMs"] = path.impactTimesMs.map { Int(round($0)) }
+                payload["timingKnots"] = path.timingKnots.map { k in
+                    [
+                        "t": round(k.t * 1000) / 1000,
+                        "s": round(k.s * 1000) / 1000,
+                        "dsdt": round(k.dsdt * 100) / 100
+                    ]
+                }
+            } else {
+                payload["cssLinear"] = fits.bounce.cssLinear
+                payload["keyframes"] = fits.bounce.keyframes.map { kf in
+                    [
+                        "t": round(kf.t * 1000) / 1000,
+                        "tMs": Int(round(kf.tMs)),
+                        "value": round(kf.value * 1000) / 1000
+                    ]
+                }
             }
         }
 

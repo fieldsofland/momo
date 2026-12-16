@@ -297,23 +297,38 @@ public struct TrackpadCanvasView: View {
                 .offset(y: yOff)
 
         case .bounce:
-            // Tactile bouncing card dropping onto a crisp floor line with subtle impact squash
             let val = evalValue(analysis: analysis, t: t)
-            let floorY: CGFloat = 34
-            let dropHeight: CGFloat = 78
-            let yOff = floorY - CGFloat(1.0 - val) * dropHeight
-            let nearFloor = val > 0.94 ? (val - 0.94) / 0.06 : 0.0
-            let squashX = 1.0 + nearFloor * 0.12
-            let squashY = 1.0 - nearFloor * 0.10
+            if analysis.fits.bounce.isFloorBounce {
+                // Tactile bouncing card dropping onto a crisp floor line with bounded impact squash
+                let floorY: CGFloat = 34
+                let dropHeight: CGFloat = 78
+                let clampedVal = max(-0.15, min(1.05, val))
+                let yOff = floorY - CGFloat(1.0 - clampedVal) * dropHeight
+                let nearFloor = max(0.0, min(1.0, (val - 0.94) / 0.06))
+                let squashX = 1.0 + nearFloor * 0.12
+                let squashY = 1.0 - nearFloor * 0.10
 
-            ZStack {
-                Capsule()
-                    .fill(finish.primaryInk.opacity(0.16))
-                    .frame(width: 96, height: 2)
-                    .offset(y: floorY + 21)
+                ZStack {
+                    Capsule()
+                        .fill(finish.primaryInk.opacity(0.16))
+                        .frame(width: 96, height: 2)
+                        .offset(y: floorY + 21)
 
-                miniModalCard(finish: finish)
-                    .scaleEffect(x: squashX, y: squashY, anchor: .bottom)
+                    miniModalCard(finish: finish)
+                        .scaleEffect(x: squashX, y: squashY, anchor: .bottom)
+                        .offset(y: yOff)
+                }
+            } else {
+                // Multi-phase keyframe curve (e.g. overshoot + hold + drop): dynamic vertical bounds, zero clipping/squash
+                let kfVals = analysis.fits.bounce.keyframes.map(\.value) + [0.0, 1.0]
+                let lo = kfVals.min() ?? 0.0
+                let hi = max(lo + 0.2, kfVals.max() ?? 1.0)
+                let norm = (val - lo) / (hi - lo)
+                let bottomY: CGFloat = 42
+                let topY: CGFloat = -42
+                let yOff = bottomY - CGFloat(norm) * (bottomY - topY)
+
+                miniSheetCard(finish: finish)
                     .offset(y: yOff)
             }
 

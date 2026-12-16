@@ -42,24 +42,47 @@ public enum CodeGenerator {
             ae = afterEffectsKeyframes(durationSec: durSec, keyframes: bn.keyframes)
 
         case .bounce, .keyframes, .raw:
-            css = "transition: transform \(durMs)ms \(bn.cssLinear);"
-            let times = bn.keyframes.map { String(format: "%.3f", $0.t) }.joined(separator: ", ")
-            let vals = bn.keyframes.map { String(format: "%.3f", $0.value) }.joined(separator: ", ")
-            framer = String(
-                format: "transition={{ duration: %.3f, times: [%@] }} // values: [%@]",
-                durSec, times, vals
-            )
-            swiftUI = String(
-                format: "KeyframeAnimator(initialValue: 0.0) { /* %.0f ms, %d keyframes */ }",
-                timing.scaledDurationMs, bn.keyframes.count
-            )
-            reanimated = String(
-                format: "// %d keyframes over %d ms\n// progress stops: [%@]",
-                bn.keyframes.count, durMs, vals
-            )
-            let inputRange = bn.keyframes.map { String(format: "%.1f", $0.t * durSec * 60.0) }.joined(separator: ", ")
-            remotion = "interpolate(frame, [\(inputRange)], [\(vals)], { extrapolateRight: \"clamp\" })"
-            ae = afterEffectsKeyframes(durationSec: durSec, keyframes: bn.keyframes)
+            if kind == .path, let pf = fits.path, !pf.svgPath.isEmpty {
+                let kfs = pf.keyframes
+                let times = kfs.map { String(format: "%.3f", $0.t) }.joined(separator: ", ")
+                let xs = kfs.map { String(format: "%.3f", $0.x) }.joined(separator: ", ")
+                let ys = kfs.map { String(format: "%.3f", $0.y) }.joined(separator: ", ")
+                css = "offset-path: path(\"\(pf.svgPath)\");\n/* \(pf.cubicSegments.count) cubics, \(durMs)ms */"
+                framer = String(
+                    format: "animate={{ x: [%@], y: [%@] }}\ntransition={{ duration: %.3f, times: [%@] }}",
+                    xs, ys, durSec, times
+                )
+                swiftUI = String(
+                    format: "// 2D Cubic Path: %@\nKeyframeAnimator(initialValue: CGPoint.zero) { /* %.0f ms, %d keyframes */ }",
+                    pf.svgPath, timing.scaledDurationMs, kfs.count
+                )
+                reanimated = String(
+                    format: "// %d cubic segments (%d keyframes) over %d ms\n// svgPath: \"%@\"",
+                    pf.cubicSegments.count, kfs.count, durMs, pf.svgPath
+                )
+                let framesStr = kfs.map { String(format: "%.1f", $0.t * durSec * 60.0) }.joined(separator: ", ")
+                remotion = "const x = interpolate(frame, [\(framesStr)], [\(xs)], { extrapolateRight: \"clamp\" });\nconst y = interpolate(frame, [\(framesStr)], [\(ys)], { extrapolateRight: \"clamp\" });"
+                ae = "// 2D Path SVG: \(pf.svgPath)\n" + afterEffectsKeyframes(durationSec: durSec, keyframes: bn.keyframes)
+            } else {
+                css = "transition: transform \(durMs)ms \(bn.cssLinear);"
+                let times = bn.keyframes.map { String(format: "%.3f", $0.t) }.joined(separator: ", ")
+                let vals = bn.keyframes.map { String(format: "%.3f", $0.value) }.joined(separator: ", ")
+                framer = String(
+                    format: "transition={{ duration: %.3f, times: [%@] }} // values: [%@]",
+                    durSec, times, vals
+                )
+                swiftUI = String(
+                    format: "KeyframeAnimator(initialValue: 0.0) { /* %.0f ms, %d keyframes */ }",
+                    timing.scaledDurationMs, bn.keyframes.count
+                )
+                reanimated = String(
+                    format: "// %d keyframes over %d ms\n// progress stops: [%@]",
+                    bn.keyframes.count, durMs, vals
+                )
+                let inputRange = bn.keyframes.map { String(format: "%.1f", $0.t * durSec * 60.0) }.joined(separator: ", ")
+                remotion = "interpolate(frame, [\(inputRange)], [\(vals)], { extrapolateRight: \"clamp\" })"
+                ae = afterEffectsKeyframes(durationSec: durSec, keyframes: bn.keyframes)
+            }
 
         case .bezier:
             css = "transition: transform \(durMs)ms \(b.css);"

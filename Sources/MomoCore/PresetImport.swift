@@ -197,11 +197,12 @@ public struct SpringPhysics: Sendable, Equatable {
 // MARK: - Preset Factories
 
 public extension MotionPreset {
+    /// `durationMs` defaults to `nil` so easing curves stay modular and duration-free unless explicitly pinned.
     static func easing(
         id: String = "",
         name: String,
         points: BezierControlPoints,
-        durationMs: Double,
+        durationMs: Double? = nil,
         source: String? = nil,
         notes: String? = nil
     ) -> MotionPreset {

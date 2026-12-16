@@ -90,7 +90,7 @@ struct CurveEditorView: View {
             easingField("X2", icon: .x2, \.x2, range: 0...1)
             easingField("Y2", icon: .y2, \.y2, range: BezierControlPoints.yRange)
             NumericField(
-                label: "Duration in Milliseconds",
+                label: "Preview Speed in Milliseconds",
                 icon: .duration,
                 value: model.easingDurationMs,
                 range: CurveEditorModel.durationRange,
@@ -110,6 +110,7 @@ struct CurveEditorView: View {
                 }
             )
             .frame(width: 82)
+            .help("Preview Speed (Not Saved on Easing Curves)")
         }
     }
 

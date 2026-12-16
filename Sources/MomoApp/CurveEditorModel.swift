@@ -101,7 +101,7 @@ public final class CurveEditorModel: ObservableObject {
         let id = original?.id ?? ""
         switch mode {
         case .easing:
-            return .easing(id: id, name: name, points: points, durationMs: durationMs)
+            return .easing(id: id, name: name, points: points, durationMs: nil)
         case .spring:
             return .spring(id: id, name: name, physics: spring, durationMs: durationMs)
         }
@@ -109,11 +109,12 @@ public final class CurveEditorModel: ObservableObject {
 
     // MARK: - Curve
 
-    /// Duration that is previewed and saved. An imported spring keeps its own duration until its physics change.
+    /// Duration that is previewed (and saved for springs). Easing curves stay modular / duration-free when saved.
     var durationMs: Double {
         guard mode == .spring else { return easingDurationMs }
-        if let original, original.model == .spring, let saved = original.spring, SpringPhysics(saved) == spring {
-            return original.durationMs
+        if let original, original.model == .spring, let saved = original.spring, SpringPhysics(saved) == spring,
+           let savedDuration = original.durationMs {
+            return savedDuration
         }
         return settleMs.rounded()
     }

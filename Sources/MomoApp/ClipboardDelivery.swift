@@ -15,7 +15,7 @@ struct RichClipboardPayload {
     @MainActor
     static func build(
         for analysis: MotionAnalysis,
-        presetName: String?,
+        preset: MotionPreset?,
         format: ClipboardCopyFormat,
         preferences: MomoPreferences
     ) -> RichClipboardPayload {
@@ -23,21 +23,25 @@ struct RichClipboardPayload {
             return RichClipboardPayload(plainText: preferences.formattedOutput(for: analysis))
         }
 
-        let ms = Int(round(analysis.timing.scaledDurationMs))
-        let isPreset = presetName != nil
-        let title = presetName ?? displayTitle(for: analysis)
+        let isPreset = preset != nil
+        let isDurationFree = preset?.isDurationFree ?? false
+        let ms: Int? = isDurationFree ? nil : Int(round(analysis.timing.scaledDurationMs))
+        let title = preset?.name ?? displayTitle(for: analysis)
         let detail = parameterSummary(for: analysis)
         let idSuffix = isPreset ? nil : analysis.id
 
-        let plainParts = [detail, "\(ms)ms", idSuffix].compactMap { $0 }.filter { !$0.isEmpty }
+        let plainParts = [detail, ms.map { "\($0)ms" }, idSuffix].compactMap { $0 }.filter { !$0.isEmpty }
         let plainText = "\(title) (\(plainParts.joined(separator: " / ")))"
 
         let svg = miniCurveSVG(for: analysis)
         let escapedTitle = escapeHTML(title)
         let escapedDetail = escapeHTML(detail)
         let escapedId = idSuffix.map { " / \(escapeHTML($0))" } ?? ""
+        let msHTML = ms.map {
+            #"<span style="color:#656871;font-variant-numeric:tabular-nums;font-size:11px;font-weight:500;">\#($0) ms</span>"#
+        } ?? ""
         let html = """
-        <span style="display:inline-flex;align-items:center;gap:5px;padding:1.5px 7px 1.5px 5px;border-radius:6px;background:#ecece8;border:1px solid rgba(0,0,0,0.09);font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;font-size:12px;line-height:1.4;color:#1a1b1f;vertical-align:baseline;white-space:nowrap;">\(svg)<strong style="font-weight:600;color:#1a1b1f;">\(escapedTitle)</strong><span style="color:#656871;font-variant-numeric:tabular-nums;font-size:11px;font-weight:500;">\(ms) ms</span><span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#777a83;">\(escapedDetail)\(escapedId)</span></span>
+        <span style="display:inline-flex;align-items:center;gap:5px;padding:1.5px 7px 1.5px 5px;border-radius:6px;background:#ecece8;border:1px solid rgba(0,0,0,0.09);font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;font-size:12px;line-height:1.4;color:#1a1b1f;vertical-align:baseline;white-space:nowrap;">\(svg)<strong style="font-weight:600;color:#1a1b1f;">\(escapedTitle)</strong>\(msHTML)<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#777a83;">\(escapedDetail)\(escapedId)</span></span>
         """
 
         let rtf = buildRTF(title: title, ms: ms, detail: detail, id: idSuffix)
@@ -113,7 +117,7 @@ struct RichClipboardPayload {
     }
 
     @MainActor
-    private static func buildRTF(title: String, ms: Int, detail: String, id: String?) -> Data? {
+    private static func buildRTF(title: String, ms: Int?, detail: String, id: String?) -> Data? {
         let out = NSMutableAttributedString()
         let bg = NSColor(calibratedRed: 0.93, green: 0.93, blue: 0.91, alpha: 1.0)
         let ink = NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.12, alpha: 1.0)
@@ -124,11 +128,13 @@ struct RichClipboardPayload {
             .foregroundColor: ink,
             .backgroundColor: bg,
         ]))
-        out.append(NSAttributedString(string: "\(ms) ms ", attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: muted,
-            .backgroundColor: bg,
-        ]))
+        if let ms {
+            out.append(NSAttributedString(string: "\(ms) ms ", attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: muted,
+                .backgroundColor: bg,
+            ]))
+        }
         let tail = id.map { "(\(detail) / \($0)) " } ?? "(\(detail)) "
         out.append(NSAttributedString(string: tail, attributes: [
             .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular),

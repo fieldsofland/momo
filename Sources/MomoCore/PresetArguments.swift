@@ -52,7 +52,7 @@ struct PresetArguments {
             id: id,
             name: name,
             points: try controlPoints(),
-            durationMs: durationMs ?? seconds.map { $0 * 1000.0 } ?? 320.0,
+            durationMs: durationMs ?? seconds.map { $0 * 1000.0 },
             source: source,
             notes: notes
         )

@@ -5,7 +5,9 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let family: String
     public let model: FitModel
-    public let durationMs: Double
+    /// Optional duration in milliseconds. `nil` for pure modular easing curves (duration chosen at use site);
+    /// non-nil for physics-timed springs or explicitly duration-pinned curves.
+    public let durationMs: Double?
     public let bezier: BezierFit?
     public let spring: SpringFit?
     public let isBuiltIn: Bool
@@ -13,12 +15,30 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
     public let source: String?
     public let notes: String?
 
+    /// Duration used for preview playback and analytic sampling when the curve has no baked-in duration.
+    public var previewDurationMs: Double {
+        durationMs ?? 320.0
+    }
+
+    /// True when this preset is a pure timing curve without a baked-in duration.
+    public var isDurationFree: Bool {
+        model == .bezier && durationMs == nil
+    }
+
+    /// Human-readable 1-line prompt reference; pure easing presets omit duration.
+    public var promptReference: String {
+        if isDurationFree, let b = bezier {
+            return "[motion: \(family) \(b.css) | id:\(id)]"
+        }
+        return toAnalysis().promptReference
+    }
+
     public init(
         id: String,
         name: String,
         family: String,
         model: FitModel,
-        durationMs: Double,
+        durationMs: Double? = nil,
         bezier: BezierFit? = nil,
         spring: SpringFit? = nil,
         isBuiltIn: Bool = false,
@@ -55,7 +75,8 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
 
     /// Convert preset into a full MotionAnalysis so it previews, graphs, and pastes JSON identically to a captured take.
     public func toAnalysis(context: StageContext = .card) -> MotionAnalysis {
-        let durSec = max(0.08, durationMs / 1000.0)
+        let effectiveDurationMs = previewDurationMs
+        let durSec = max(0.08, effectiveDurationMs / 1000.0)
         let bFit = bezier ?? BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, rmse: 0, rSquared: 1.0)
         let sFit = spring ?? SpringFit(
             mass: 1.0,
@@ -100,12 +121,12 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
         // The capture fitter snaps near-target extrema to a floor, which would flatten real spring overshoot,
         // so spring presets build keyframes straight from the analytic response.
         let bounceFit = model == .spring
-            ? Self.springKeyframes(from: points, durationMs: durationMs)
-            : CurveFitters.fitBounceAndKeyframes(to: points, durationMs: durationMs)
+            ? Self.springKeyframes(from: points, durationMs: effectiveDurationMs)
+            : CurveFitters.fitBounceAndKeyframes(to: points, durationMs: effectiveDurationMs)
         let timing = TimingSummary(
-            durationMs: durationMs,
-            rawDurationMs: durationMs,
-            scaledDurationMs: durationMs,
+            durationMs: effectiveDurationMs,
+            rawDurationMs: effectiveDurationMs,
+            scaledDurationMs: effectiveDurationMs,
             timeScale: 1.0,
             sampleRateHz: 120.0,
             frameCount: steps,
@@ -126,9 +147,11 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
 
         let summary: String
         if model == .spring {
-            summary = "\(name) (\(family)) / \(Int(round(durationMs))) ms / stiffness \(Int(round(sFit.stiffness))), damping \(Int(round(sFit.damping)))"
+            summary = "\(name) (\(family)) / \(Int(round(effectiveDurationMs))) ms / stiffness \(Int(round(sFit.stiffness))), damping \(Int(round(sFit.damping)))"
+        } else if isDurationFree {
+            summary = "\(name) (\(family)) / \(bFit.css)"
         } else {
-            summary = "\(name) (\(family)) / \(Int(round(durationMs))) ms / \(bFit.css)"
+            summary = "\(name) (\(family)) / \(Int(round(effectiveDurationMs))) ms / \(bFit.css)"
         }
 
         let metrics = MotionMetrics(
@@ -138,7 +161,7 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
             overshootPercent: overshootPct,
             undershootPercent: max(0.0, -(vals.min() ?? 0.0) * 100.0),
             reversalCount: bounceFit.bounceCount,
-            settleTimeMs: durationMs,
+            settleTimeMs: effectiveDurationMs,
             primaryAxis: "x",
             summary: summary
         )
@@ -154,7 +177,27 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
         )
         let kind: MotionKind = model == .spring ? .spring : .easing
         var snippets = CodeGenerator.generate(kind: kind, model: model, timing: timing, fits: fits)
-        if model == .spring && (sFit.initialVelocity != 0 || !(0.1...1.5).contains(sFit.dampingRatio)) {
+        if isDurationFree {
+            let outInfluence = max(0.1, min(100.0, bFit.x1 * 100.0))
+            let inInfluence = max(0.1, min(100.0, (1.0 - bFit.x2) * 100.0))
+            snippets = CodeSnippets(
+                css: bFit.css,
+                framerMotion: String(format: "ease: [%.3f, %.3f, %.3f, %.3f]", bFit.x1, bFit.y1, bFit.x2, bFit.y2),
+                swiftUI: String(format: ".timingCurve(%.3f, %.3f, %.3f, %.3f)", bFit.x1, bFit.y1, bFit.x2, bFit.y2),
+                reanimated: String(format: "Easing.bezier(%.3f, %.3f, %.3f, %.3f)", bFit.x1, bFit.y1, bFit.x2, bFit.y2),
+                remotion: String(format: "Easing.bezier(%.3f, %.3f, %.3f, %.3f)", bFit.x1, bFit.y1, bFit.x2, bFit.y2),
+                afterEffects: String(
+                    format: """
+                    // After Effects ExtendScript
+                    var outEase = new KeyframeEase(0, %.1f);
+                    var inEase = new KeyframeEase(0, %.1f);
+                    prop.setTemporalEaseAtKey(1, [outEase], [outEase]);
+                    prop.setTemporalEaseAtKey(2, [inEase], [inEase]);
+                    """,
+                    outInfluence, inInfluence
+                )
+            )
+        } else if model == .spring && (sFit.initialVelocity != 0 || !(0.1...1.5).contains(sFit.dampingRatio)) {
             // `.spring(response:dampingFraction:)` cannot carry launch velocity, and its snippet clamps extreme damping
             snippets = CodeSnippets(
                 css: snippets.css,
@@ -291,7 +334,6 @@ public struct PresetStore: Sendable {
             name: "In Instant",
             family: "Ease Out",
             model: .bezier,
-            durationMs: 250,
             bezier: BezierFit(x1: 0.09, y1: 0.70, x2: 0.33, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -300,7 +342,6 @@ public struct PresetStore: Sendable {
             name: "In Snappy",
             family: "Ease Out",
             model: .bezier,
-            durationMs: 200,
             bezier: BezierFit(x1: 0.10, y1: 0.00, x2: 0.00, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -309,7 +350,6 @@ public struct PresetStore: Sendable {
             name: "In Default",
             family: "Ease Out",
             model: .bezier,
-            durationMs: 300,
             bezier: BezierFit(x1: 0.40, y1: 0.00, x2: 0.00, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -318,7 +358,6 @@ public struct PresetStore: Sendable {
             name: "In Smooth",
             family: "Ease Out",
             model: .bezier,
-            durationMs: 400,
             bezier: BezierFit(x1: 0.60, y1: 0.00, x2: 0.00, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -327,7 +366,6 @@ public struct PresetStore: Sendable {
             name: "In Extreme",
             family: "Ease Out",
             model: .bezier,
-            durationMs: 300,
             bezier: BezierFit(x1: 0.04, y1: 0.74, x2: 0.00, y2: 1.00, family: "Ease Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -336,7 +374,6 @@ public struct PresetStore: Sendable {
             name: "Quad 75",
             family: "Ease In-Out",
             model: .bezier,
-            durationMs: 350,
             bezier: BezierFit(x1: 0.75, y1: 0.00, x2: 0.25, y2: 1.00, family: "Ease In-Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -345,7 +382,6 @@ public struct PresetStore: Sendable {
             name: "Quad 60",
             family: "Ease In-Out",
             model: .bezier,
-            durationMs: 300,
             bezier: BezierFit(x1: 0.60, y1: 0.00, x2: 0.30, y2: 1.00, family: "Ease In-Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -354,7 +390,6 @@ public struct PresetStore: Sendable {
             name: "Quad 90",
             family: "Ease In-Out",
             model: .bezier,
-            durationMs: 400,
             bezier: BezierFit(x1: 0.90, y1: 0.00, x2: 0.10, y2: 1.00, family: "Ease In-Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -363,7 +398,6 @@ public struct PresetStore: Sendable {
             name: "Out Instant",
             family: "Ease In",
             model: .bezier,
-            durationMs: 250,
             bezier: BezierFit(x1: 0.67, y1: 0.00, x2: 0.91, y2: 0.30, family: "Ease In", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -372,7 +406,6 @@ public struct PresetStore: Sendable {
             name: "Out Extreme",
             family: "Ease In",
             model: .bezier,
-            durationMs: 300,
             bezier: BezierFit(x1: 1.00, y1: 0.00, x2: 0.96, y2: 0.26, family: "Ease In", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -381,7 +414,6 @@ public struct PresetStore: Sendable {
             name: "Slingshot",
             family: "Fast-Slow-Fast",
             model: .bezier,
-            durationMs: 600,
             bezier: BezierFit(x1: 0.00, y1: 0.70, x2: 1.00, y2: 0.30, family: "Fast-Slow-Fast", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -390,7 +422,6 @@ public struct PresetStore: Sendable {
             name: "Slingshot Strong",
             family: "Fast-Slow-Fast",
             model: .bezier,
-            durationMs: 650,
             bezier: BezierFit(x1: 0.00, y1: 0.85, x2: 1.00, y2: 0.16, family: "Fast-Slow-Fast", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
@@ -399,7 +430,6 @@ public struct PresetStore: Sendable {
             name: "Slingshot Mild",
             family: "Fast-Slow-Fast",
             model: .bezier,
-            durationMs: 500,
             bezier: BezierFit(x1: 0.18, y1: 0.56, x2: 0.82, y2: 0.43, family: "Fast-Slow-Fast", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         )

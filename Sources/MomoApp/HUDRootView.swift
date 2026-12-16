@@ -311,9 +311,9 @@ public struct HUDRootView: View {
 
                                     if isCopied {
                                         CopyFeedbackBadge(label: state.copyFeedbackLabel, progress: state.copyFeedbackProgress, finish: finish)
-                                    } else {
+                                    } else if let durationMs = preset.durationMs {
                                         HStack(spacing: 1.5) {
-                                            Text("\(Int(round(preset.durationMs)))")
+                                            Text("\(Int(round(durationMs)))")
                                                 .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                                             Text("ms")
                                                 .font(.system(size: 10, weight: .regular))
@@ -435,7 +435,7 @@ public struct HUDRootView: View {
                 let t = Double(i) / Double(steps)
                 let val: Double
                 if preset.model == .spring, let s = preset.spring {
-                    val = CurveMath.evalSpring(tSec: t * (preset.durationMs / 1000.0), mass: s.mass, stiffness: s.stiffness, damping: s.damping, initialVelocity: s.initialVelocity)
+                    val = CurveMath.evalSpring(tSec: t * (preset.previewDurationMs / 1000.0), mass: s.mass, stiffness: s.stiffness, damping: s.damping, initialVelocity: s.initialVelocity)
                 } else if let b = preset.bezier {
                     val = CurveMath.evalCubicBezier(x: t, x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2)
                 } else {

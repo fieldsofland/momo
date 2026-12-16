@@ -341,12 +341,13 @@ public final class MomoState: ObservableObject {
         let analysis = take.analysis
         let familyLabel = primaryLabel(for: analysis)
         let name = PresetStore.uniqueName(base: familyLabel, existing: presetStore.allPresets())
+        let isSpring = analysis.selectedModel == .spring
         let preset = MotionPreset(
             id: "preset_\(analysis.id)",
             name: name,
             family: familyLabel,
-            model: analysis.selectedModel == .spring ? .spring : .bezier,
-            durationMs: round(analysis.timing.scaledDurationMs),
+            model: isSpring ? .spring : .bezier,
+            durationMs: isSpring ? round(analysis.timing.scaledDurationMs) : nil,
             bezier: analysis.fits.bezier,
             spring: analysis.fits.spring,
             isBuiltIn: false
@@ -582,7 +583,12 @@ public final class MomoState: ObservableObject {
         didAutoPaste = result == .autoPaste
         copyFeedbackLabel = didAutoPaste ? "Pasted" : "Copied"
         copiedPresetId = presetId
-        statusLine = "\(primaryLabel(for: analysis)) / \(Int(round(analysis.timing.scaledDurationMs))) ms / \(copyFeedbackLabel)"
+        let preset = presetId.flatMap { id in presets.first(where: { $0.id == id }) }
+        if let preset, preset.isDurationFree {
+            statusLine = "\(preset.name) / \(copyFeedbackLabel)"
+        } else {
+            statusLine = "\(primaryLabel(for: analysis)) / \(Int(round(analysis.timing.scaledDurationMs))) ms / \(copyFeedbackLabel)"
+        }
         runCopyFeedback(remaining: presetId == nil ? 0.96 : 0.56)
     }
 

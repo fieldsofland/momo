@@ -190,7 +190,7 @@ public final class MCPServer: @unchecked Sendable {
                 let payload: [String: Any] = [
                     "action": saved.created ? "created" : "updated",
                     "preset": presetPayload(saved.preset),
-                    "promptReference": saved.preset.toAnalysis().promptReference,
+                    "promptReference": saved.preset.promptReference,
                     "snippets": [
                         "css": snippets.css,
                         "framerMotion": snippets.framerMotion,
@@ -230,10 +230,12 @@ public final class MCPServer: @unchecked Sendable {
             "name": preset.name,
             "family": preset.family,
             "kind": preset.model == .spring ? "spring" : "easing",
-            "durationMs": decimal(preset.durationMs, places: 1),
             "isBuiltIn": preset.isBuiltIn,
-            "promptReference": preset.toAnalysis().promptReference
+            "promptReference": preset.promptReference
         ]
+        if let durationMs = preset.durationMs {
+            payload["durationMs"] = decimal(durationMs, places: 1)
+        }
         if preset.model == .spring, let spring = preset.spring {
             let physics = SpringPhysics(spring)
             payload["spring"] = [
@@ -403,7 +405,7 @@ public final class MCPServer: @unchecked Sendable {
                         "dampingFraction": ["type": "number", "description": "SwiftUI damping fraction (1.0 is critically damped). Requires response."],
                         "duration": ["type": "number", "description": "Seconds. With bounce, the SwiftUI perceptual spring duration. With a cubic-bezier, the animation duration."],
                         "bounce": ["type": "number", "description": "SwiftUI spring bounce between -1 and 1. Requires duration."],
-                        "durationMs": ["type": "number", "description": "Playback duration in milliseconds. Easing defaults to 320, springs to their computed settle time."],
+                        "durationMs": ["type": "number", "description": "Optional playback duration in milliseconds. Omit for pure duration-free easing curves; springs default to their computed settle time."],
                         "source": ["type": "string", "description": "Where it came from, e.g. \"src/motion/tokens.ts:24\"."],
                         "notes": ["type": "string", "description": "Optional usage notes."]
                     ],

@@ -143,7 +143,7 @@ final class PresetEditorAndMCPTests: XCTestCase {
         for physics in springs {
             let preset = MotionPreset.spring(id: "custom_test", name: "Test", physics: physics)
             let analysis = preset.toAnalysis()
-            let seconds = preset.durationMs / 1000.0
+            let seconds = preset.previewDurationMs / 1000.0
 
             XCTAssertEqual(analysis.detectedKind, .spring)
             XCTAssertEqual(analysis.selectedModel, .spring)
@@ -184,13 +184,27 @@ final class PresetEditorAndMCPTests: XCTestCase {
     }
 
     func testEasingPresetAnalysis() {
+        // Duration-free easing preset (default modular curve)
+        let pure = MotionPreset.easing(id: "custom_pure", name: "Sheet Pure", points: swiftOut)
+        XCTAssertTrue(pure.isDurationFree)
+        XCTAssertNil(pure.durationMs)
+        XCTAssertEqual(pure.promptReference, "[motion: Ease Out cubic-bezier(0.22, 1.00, 0.36, 1.00) | id:custom_pure]")
+        let pureAnalysis = pure.toAnalysis()
+        XCTAssertEqual(pureAnalysis.snippets.css, "cubic-bezier(0.22, 1.00, 0.36, 1.00)")
+        XCTAssertEqual(pureAnalysis.snippets.swiftUI, ".timingCurve(0.220, 1.000, 0.360, 1.000)")
+        XCTAssertEqual(pureAnalysis.snippets.framerMotion, "ease: [0.220, 1.000, 0.360, 1.000]")
+        XCTAssertEqual(pureAnalysis.snippets.reanimated, "Easing.bezier(0.220, 1.000, 0.360, 1.000)")
+
+        // Explicitly duration-pinned easing preset still produces timed snippets
         let analysis = MotionPreset.easing(id: "custom_x", name: "Sheet Out", points: swiftOut, durationMs: 320).toAnalysis()
         XCTAssertEqual(analysis.detectedKind, .easing)
         XCTAssertEqual(analysis.promptReference, "[motion: Ease Out cubic-bezier(0.22, 1.00, 0.36, 1.00) 320ms | id:custom_x]")
         XCTAssertEqual(analysis.snippets.css, "transition: transform 320ms cubic-bezier(0.22, 1.00, 0.36, 1.00);")
 
-        let quad = PresetStore.builtInPresets.first { $0.name == "Quad 75" }!.toAnalysis()
+        let quad = PresetStore.builtInPresets.first { $0.name == "Quad 75" }!
+        XCTAssertTrue(quad.isDurationFree)
         XCTAssertTrue(quad.promptReference.contains("Ease In-Out"))
+        XCTAssertFalse(quad.promptReference.contains("ms"))
     }
 
     // MARK: - Store
@@ -356,11 +370,12 @@ final class PresetEditorAndMCPTests: XCTestCase {
             XCTAssertEqual(reply["action"] as? String, i == 0 ? "created" : "updated")
             let preset = try XCTUnwrap(reply["preset"] as? [String: Any])
             XCTAssertEqual(preset["kind"] as? String, "easing")
-            XCTAssertEqual(preset["durationMs"] as? Double, 320)
+            XCTAssertNil(preset["durationMs"])
             XCTAssertEqual((preset["easing"] as? [String: Any])?["cubicBezier"] as? [Double], [0.22, 1, 0.36, 1])
-            XCTAssertTrue((reply["promptReference"] as? String ?? "").contains("cubic-bezier(0.22, 1.00, 0.36, 1.00) 320ms"))
+            XCTAssertTrue((reply["promptReference"] as? String ?? "").contains("cubic-bezier(0.22, 1.00, 0.36, 1.00) | id:"))
             let snippets = try XCTUnwrap(reply["snippets"] as? [String: String])
-            XCTAssertEqual(snippets["swiftUI"], ".timingCurve(0.220, 1.000, 0.360, 1.000, duration: 0.320)")
+            XCTAssertEqual(snippets["css"], "cubic-bezier(0.22, 1.00, 0.36, 1.00)")
+            XCTAssertEqual(snippets["swiftUI"], ".timingCurve(0.220, 1.000, 0.360, 1.000)")
         }
         XCTAssertEqual(store.loadUserPresets().count, 1)
         XCTAssertEqual(store.loadUserPresets()[0].bezier?.x2, 0.36)
@@ -380,7 +395,7 @@ final class PresetEditorAndMCPTests: XCTestCase {
         let physics = try addSpring(["name": "Physics", "stiffness": 300, "damping": 24, "mass": 1.5, "initialVelocity": 2])
         XCTAssertEqual(physics.model, .spring)
         XCTAssertEqual(physics.spring, SpringPhysics(mass: 1.5, stiffness: 300, damping: 24, initialVelocity: 2).fit)
-        XCTAssertEqual(physics.durationMs, SpringPhysics(physics.spring!).settleDurationMs(), accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(physics.durationMs), SpringPhysics(physics.spring!).settleDurationMs(), accuracy: 1)
 
         let response = try addSpring(["name": "Response", "response": 0.35, "dampingFraction": 0.85, "durationMs": 500])
         XCTAssertEqual(response.spring!.stiffness, 322.27, accuracy: 0.01)

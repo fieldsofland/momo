@@ -241,10 +241,10 @@ public final class HUDController: NSObject {
 
         state.onDeliverOutput = { [weak self] analysis, mode in
             guard let self else { return nil }
-            let presetName = self.state.presets.first(where: { $0.id == analysis.id })?.name
+            let preset = self.state.presets.first(where: { $0.id == analysis.id })
             let payload = RichClipboardPayload.build(
                 for: analysis,
-                presetName: presetName,
+                preset: preset,
                 format: self.state.preferences.copyFormat,
                 preferences: self.state.preferences
             )

@@ -1,9 +1,9 @@
 import SwiftUI
 import MotionPadCore
 
-/// Ultra-distilled Wispr Flow-inspired MacBook Pro trackpad HUD.
-/// Lives inside a fixed transparent click-through canvas so every expand, contract, and morph
-/// runs at 120Hz on the GPU blooming smoothly inward from whichever screen edge it is snapped to.
+/// Unified anodized-aluminum & etched-glass MacBook HUD.
+/// Lives inside a fixed transparent click-through canvas so every appear, disappear, and morph
+/// runs smoothly at 120Hz blooming inward from whichever screen edge it is snapped to.
 public struct HUDRootView: View {
     @ObservedObject var state: MotionPadState
     public let panelSize: CGSize
@@ -24,7 +24,7 @@ public struct HUDRootView: View {
             Color.clear
                 .frame(width: panelSize.width, height: panelSize.height)
 
-            // Single unified morphing MacBook aluminum shell — never swaps windows or jumps frames!
+            // Single unified morphing MacBook aluminum shell
             ZStack {
                 aluminumShell(cornerRadius: cornerRadius, finish: finish)
 
@@ -48,10 +48,10 @@ public struct HUDRootView: View {
             .frame(width: cardSize.width, height: cardSize.height)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .shadow(
-                color: Color.black.opacity(state.phase == .standby ? 0.28 : 0.40),
-                radius: state.phase == .standby ? 10 : 20,
+                color: Color.black.opacity(state.phase == .standby ? 0.30 : 0.44),
+                radius: state.phase == .standby ? 10 : 22,
                 x: 0,
-                y: state.phase == .standby ? 4 : 10
+                y: state.phase == .standby ? 4 : 11
             )
             .padding(shadowInset)
             .animation(MotionCurves.morphSpring, value: state.phase)
@@ -67,17 +67,15 @@ public struct HUDRootView: View {
         .frame(width: panelSize.width, height: panelSize.height)
     }
 
-    // MARK: - 1. Wispr-Style Ultra-Minimal Micro-Pill
+    // MARK: - 1. Orbit Standby Corner Pill
 
     private func standbyPillContent(finish: MacBookFinish) -> some View {
         HStack(spacing: 7) {
-            Circle()
-                .fill(finish.primaryInk.opacity(0.55))
-                .frame(width: 5.5, height: 5.5)
+            OrbitMarkView(finish: finish, size: 13.5, monochrome: false)
 
             Text(state.hotkeyChoice.shortLabel)
-                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(finish.primaryInk.opacity(0.85))
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(finish.primaryInk.opacity(0.86))
 
             if state.isHoveringPill {
                 Spacer(minLength: 2)
@@ -85,9 +83,8 @@ public struct HUDRootView: View {
                 Button {
                     state.armForNewTake(requireCleanRelease: true)
                 } label: {
-                    Image(systemName: "hand.point.up.left")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(finish.primaryInk.opacity(0.8))
+                    HugeIcon(.draw, size: 11.5, lineWidth: 1.65)
+                        .foregroundStyle(finish.primaryInk.opacity(0.86))
                         .frame(width: 20, height: 20)
                 }
                 .buttonStyle(TactilePressStyle())
@@ -96,8 +93,7 @@ public struct HUDRootView: View {
                 Button {
                     state.openMenu()
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 10, weight: .medium))
+                    HugeIcon(.presets, size: 11.5, lineWidth: 1.65)
                         .foregroundStyle(finish.secondaryInk)
                         .frame(width: 20, height: 20)
                 }
@@ -113,20 +109,23 @@ public struct HUDRootView: View {
         }
     }
 
-    // MARK: - 2. Pure MacBook Trackpad Surface (Zero Clutter)
+    // MARK: - 2. Pure MacBook Trackpad Surface + FactMachine Controls
 
     private func trackpadCaptureContent(finish: MacBookFinish) -> some View {
         ZStack {
             TrackpadCanvasView(state: state)
                 .padding(7)
 
-            // Whisper-quiet top-right dismiss & bottom telemetry overlaid seamlessly on the etched glass
             VStack {
+                // Top-left Locked badge (only when locked) & quiet top-right collapse button
                 HStack {
                     if state.isHandsFreeLocked {
                         Text("Locked")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(finish.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(finish.recessedCapsuleFill, in: Capsule())
                             .padding(.leading, 14)
                     }
                     Spacer()
@@ -138,183 +137,237 @@ public struct HUDRootView: View {
                                 state.enterStandby()
                             }
                         } label: {
-                            Image(systemName: "minus")
-                                .font(.system(size: 9.5, weight: .bold))
+                            HugeIcon(.collapse, size: 10.5, lineWidth: 2.0)
                                 .foregroundStyle(finish.secondaryInk.opacity(0.75))
                                 .frame(width: 20, height: 20)
                         }
                         .buttonStyle(TactilePressStyle())
-                        .padding(.trailing, 10)
+                        .padding(.trailing, 11)
                     }
                 }
-                .padding(.top, 9)
+                .padding(.top, 10)
 
                 Spacer()
 
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(statusDot(finish: finish))
-                        .frame(width: 5.5, height: 5.5)
-
-                    Text(glassCaption)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(finish.primaryInk.opacity(0.72))
-                        .lineLimit(1)
+                // Bottom bar: Recessed Duration Capsule (left) + Real Tactile macOS Keycaps (right)
+                HStack(spacing: 6) {
+                    if state.phase == .recording {
+                        DurationStatusCapsule(
+                            durationMs: Int(round(state.liveElapsedMs)),
+                            showCheck: false,
+                            checkProgress: 0,
+                            finish: finish
+                        )
+                    } else if state.phase == .confirmed {
+                        let durMs = Int(round(state.currentAnalysis?.timing.scaledDurationMs ?? state.liveElapsedMs))
+                        DurationStatusCapsule(
+                            durationMs: durMs,
+                            showCheck: state.showConfirmCheck,
+                            checkProgress: state.checkDrawProgress,
+                            finish: finish
+                        )
+                    } else if state.phase == .armed {
+                        Text(state.isHandsFreeLocked
+                             ? "Space to finish"
+                             : "Hold \(state.hotkeyChoice.shortLabel) to draw")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(finish.secondaryInk.opacity(0.82))
+                            .padding(.leading, 2)
+                    }
 
                     Spacer()
 
                     if state.phase == .confirmed {
-                        Button("Redo") {
+                        Button {
                             state.armForNewTake(requireCleanRelease: true)
+                        } label: {
+                            HStack(spacing: 4.5) {
+                                HugeIcon(.redo, size: 11, lineWidth: 1.75)
+                                Text("Redo")
+                            }
                         }
-                        .buttonStyle(TactilePressStyle())
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(finish.secondaryInk)
+                        .buttonStyle(MotionKeycapStyle(finish: finish))
 
                         if state.isOneShotCapture {
-                            Button("Send") {
+                            Button {
                                 state.commitTake()
+                            } label: {
+                                Text("Send")
                             }
-                            .buttonStyle(TactilePressStyle())
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(finish.accentColor)
+                            .buttonStyle(MotionKeycapStyle(finish: finish, prominent: true))
                         } else {
-                            Button("Presets") {
+                            Button {
                                 state.openMenu()
+                            } label: {
+                                HStack(spacing: 4.5) {
+                                    HugeIcon(.presets, size: 11, lineWidth: 1.75)
+                                    Text("Presets")
+                                }
                             }
-                            .buttonStyle(TactilePressStyle())
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(finish.secondaryInk)
+                            .buttonStyle(MotionKeycapStyle(finish: finish))
                         }
                     } else if state.phase == .armed {
-                        Button("Presets") {
+                        Button {
                             state.openMenu()
+                        } label: {
+                            HStack(spacing: 4.5) {
+                                HugeIcon(.presets, size: 11, lineWidth: 1.75)
+                                Text("Presets")
+                            }
                         }
-                        .buttonStyle(TactilePressStyle())
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(finish.secondaryInk.opacity(0.8))
+                        .buttonStyle(MotionKeycapStyle(finish: finish))
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+                .padding(.horizontal, 15)
+                .padding(.bottom, 13)
             }
         }
     }
 
-    // MARK: - 3. Distilled Presets Drawer (Always Blooms Inward)
+    // MARK: - 3. Unified Divider-Free Presets Drawer (Same Etched Glass Hardware Assembly)
 
     private func presetsMenuContent(finish: MacBookFinish) -> some View {
         VStack(spacing: 0) {
-            HStack {
+            // Header inside chassis rim (42 pt)
+            HStack(spacing: 6) {
                 Text("Presets")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(finish.primaryInk)
 
                 Spacer()
 
-                Button("Draw") {
+                Button {
                     state.armForNewTake(requireCleanRelease: true)
+                } label: {
+                    HStack(spacing: 4.5) {
+                        HugeIcon(.draw, size: 11, lineWidth: 1.75)
+                        Text("Draw")
+                    }
                 }
-                .buttonStyle(TactilePressStyle())
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(finish.accentColor)
-                .padding(.trailing, 8)
+                .buttonStyle(MotionKeycapStyle(finish: finish, prominent: true))
 
                 Button {
                     state.enterStandby()
                 } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(finish.secondaryInk)
-                        .frame(width: 18, height: 18)
+                    HugeIcon(.collapse, size: 10.5, lineWidth: 2.0)
                 }
-                .buttonStyle(TactilePressStyle())
+                .buttonStyle(MotionKeycapStyle(finish: finish, compact: true))
             }
             .padding(.horizontal, 13)
-            .padding(.vertical, 10)
+            .padding(.top, 9)
+            .padding(.bottom, 7)
 
-            Divider().overlay(finish.subtleBorder)
+            // Recessed etched-glass tray identical to the trackpad surface — ZERO Divider() lines!
+            ZStack {
+                EtchedGlassSurface(finish: finish, cornerRadius: 12)
 
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 0) {
-                    ForEach(state.presets) { preset in
-                        Button {
-                            state.pickAndPastePreset(preset)
-                        } label: {
-                            HStack(spacing: 10) {
-                                miniCurveGlyph(preset: preset, finish: finish)
-                                    .frame(width: 24, height: 14)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 1) {
+                        ForEach(state.presets) { preset in
+                            let isHovered = (state.hoveredPresetId == preset.id)
+                            Button {
+                                state.pickAndPastePreset(preset)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    miniCurveGlyph(preset: preset, finish: finish, highlighted: isHovered)
+                                        .frame(width: 24, height: 14)
 
-                                Text(preset.name)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(finish.primaryInk)
+                                    Text(preset.name)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(finish.primaryInk)
 
-                                Spacer()
+                                    Spacer()
 
-                                Text("\(Int(round(preset.durationMs))) ms")
-                                    .font(.system(size: 9.5, weight: .regular, design: .monospaced))
+                                    HStack(spacing: 1.5) {
+                                        Text("\(Int(round(preset.durationMs)))")
+                                            .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+                                        Text("ms")
+                                            .font(.system(size: 10, weight: .regular))
+                                            .opacity(0.75)
+                                    }
                                     .foregroundStyle(finish.secondaryInk)
+                                }
+                                .padding(.horizontal, 9)
+                                .frame(height: 30)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(isHovered ? finish.rowHoverFill : Color.clear)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .strokeBorder(
+                                                    isHovered ? finish.specularTopHighlight.opacity(0.28) : Color.clear,
+                                                    lineWidth: 0.5
+                                                )
+                                        )
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 7.5)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .contextMenu {
-                            if !preset.isBuiltIn {
-                                Button("Remove Preset", role: .destructive) {
-                                    state.deleteUserPreset(preset)
+                            .buttonStyle(.plain)
+                            .onHover { inside in
+                                state.hoveredPresetId = inside ? preset.id : (state.hoveredPresetId == preset.id ? nil : state.hoveredPresetId)
+                            }
+                            .contextMenu {
+                                if !preset.isBuiltIn {
+                                    Button("Remove Preset", role: .destructive) {
+                                        state.deleteUserPreset(preset)
+                                    }
                                 }
                             }
                         }
 
-                        Divider()
-                            .overlay(finish.subtleBorder.opacity(0.4))
-                            .padding(.leading, 47)
+                        if let last = state.lastTake, !last.isPreset {
+                            Button {
+                                state.saveLastTakeAsPreset()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    HugeIcon(.plus, size: 11, lineWidth: 1.8)
+                                        .foregroundStyle(finish.accentColor)
+                                        .frame(width: 24)
+                                    Text("Save Last (\(state.primaryLabel(for: last.analysis)))")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(finish.accentColor)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 9)
+                                .frame(height: 30)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(TactilePressStyle())
+                        }
                     }
+                    .padding(5)
                 }
             }
+            .padding(.horizontal, 7)
 
-            if let last = state.lastTake, !last.isPreset {
-                Divider().overlay(finish.subtleBorder)
-                Button {
-                    state.saveLastTakeAsPreset()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text("Save Last (\(state.primaryLabel(for: last.analysis)))")
-                            .font(.system(size: 10.5, weight: .medium))
-                        Spacer()
-                    }
-                    .foregroundStyle(finish.accentColor)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 7.5)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(TactilePressStyle())
-            }
-
-            Divider().overlay(finish.subtleBorder)
-
-            // Ultra-quiet hardware footer: 5 MacBook finishes + Hotkey
+            // Machined hardware footer: 5 anodized finish samples (concentric ring on selected) + hotkey selector
             HStack(spacing: 8) {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     ForEach(MacBookFinish.allCases) { f in
+                        let selected = (state.finish == f)
                         Button {
                             withAnimation(MotionCurves.hoverSpring) {
                                 state.selectFinish(f)
                             }
                         } label: {
-                            Circle()
-                                .fill(f.swatchColor)
-                                .frame(width: 9.5, height: 9.5)
-                                .overlay(
-                                    Circle().strokeBorder(
-                                        state.finish == f ? finish.accentColor : finish.subtleBorder,
-                                        lineWidth: state.finish == f ? 1.5 : 0.7
+                            ZStack {
+                                if selected {
+                                    Circle()
+                                        .strokeBorder(finish.primaryInk.opacity(0.65), lineWidth: 1.0)
+                                        .frame(width: 15, height: 15)
+                                }
+                                Circle()
+                                    .fill(f.swatchColor)
+                                    .frame(width: 10.5, height: 10.5)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(
+                                                Color.white.opacity(f.isLightFinish ? 0.55 : 0.22),
+                                                lineWidth: 0.6
+                                            )
                                     )
-                                )
+                            }
+                            .frame(width: 15, height: 15)
                         }
                         .buttonStyle(TactilePressStyle())
                         .help(f.displayTitle)
@@ -328,7 +381,7 @@ public struct HUDRootView: View {
                         HotkeyAndGestureGuard.openAccessibilitySettings()
                     }
                     .buttonStyle(TactilePressStyle())
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(finish.accentColor)
                 }
 
@@ -346,20 +399,20 @@ public struct HUDRootView: View {
                     }
                 } label: {
                     Text(state.hotkeyChoice.shortLabel)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(finish.secondaryInk)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
             }
             .padding(.horizontal, 13)
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
         }
     }
 
     // MARK: - Helpers
 
-    private func miniCurveGlyph(preset: MotionPreset, finish: MacBookFinish) -> some View {
+    private func miniCurveGlyph(preset: MotionPreset, finish: MacBookFinish, highlighted: Bool) -> some View {
         Canvas { ctx, size in
             var p = Path()
             let steps = 20
@@ -377,30 +430,8 @@ public struct HUDRootView: View {
                 let y = size.height - CGFloat(max(-0.1, min(1.2, val)) / 1.25) * size.height
                 if i == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
             }
-            ctx.stroke(p, with: .color(finish.primaryInk.opacity(0.72)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
-        }
-    }
-
-    private func statusDot(finish: MacBookFinish) -> Color {
-        switch state.phase {
-        case .recording: return finish.accentColor
-        case .armed: return Color(red: 0.34, green: 0.85, blue: 0.64)
-        case .confirmed: return Color(red: 0.36, green: 0.72, blue: 0.98)
-        default: return finish.secondaryInk
-        }
-    }
-
-    private var glassCaption: String {
-        switch state.phase {
-        case .recording:
-            let count = max(1, state.activeTouches.count)
-            return count == 1 ? "\(Int(round(state.liveElapsedMs))) ms" : "\(count) fingers / \(Int(round(state.liveElapsedMs))) ms"
-        case .armed:
-            return "Hold \(state.hotkeyChoice.shortLabel) to draw"
-        case .confirmed:
-            return state.statusLine
-        default:
-            return ""
+            let strokeColor = highlighted ? finish.accentColor : finish.primaryInk.opacity(0.50)
+            ctx.stroke(p, with: .color(strokeColor), style: StrokeStyle(lineWidth: highlighted ? 1.75 : 1.45, lineCap: .round, lineJoin: .round))
         }
     }
 
@@ -417,7 +448,7 @@ public struct HUDRootView: View {
 
             Image(nsImage: MetallicNoiseTexture.tileImage)
                 .resizable(resizingMode: .tile)
-                .opacity(finish.isLightFinish ? 0.055 : 0.04)
+                .opacity(finish.isLightFinish ? 0.05 : 0.032)
                 .blendMode(.overlay)
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .allowsHitTesting(false)
@@ -433,13 +464,13 @@ public struct HUDRootView: View {
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 1.1
+                    lineWidth: 1.0
                 )
         }
     }
 }
 
-/// Subtle Emil Kowalski-style tactile button press feedback (0.97 scale, crisp settle).
+/// Crisp tactile micro-press feedback for lightweight icon controls.
 struct TactilePressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

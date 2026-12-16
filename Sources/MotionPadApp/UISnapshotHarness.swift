@@ -168,39 +168,49 @@ public enum UISnapshotHarness {
             state.isHandsFreeLocked = true
         }
 
-        // 5. Live Recording (Mid-Stroke Ink from real capture #25)
+        // 5. Live Recording (Digital Touch Ink from real capture #25 at ~920ms)
         if let rec25 = analyzeCapture(id: "mp_y52vqg") {
             captureState(
                 filename: "05_recording_live.png",
-                title: "Live Recording (Mid-Stroke)",
-                subtitle: "Active fingertip dot + live ink stroke while drawing (#25)"
+                title: "Live Digital Touch Ink (#25 at 920 ms)",
+                subtitle: "Concentrated incandescent contact core, Gaussian bloom & heat-cooled trail"
             ) { state in
                 state.phase = .recording
-                let sliceEnd = max(5, Int(Double(rec25.frames.count) * 0.72))
+                let t0 = rec25.frames.first?.tMs ?? 0
                 var trails: [Int: [TouchSample]] = [:]
                 var lastTouches: [TouchSample] = []
-                for fr in rec25.frames.prefix(sliceEnd) {
-                    for tc in fr.touches {
+                var elapsed = 0.0
+                for fr in rec25.frames {
+                    let rel = fr.tMs - t0
+                    if rel > 920.0 { break }
+                    let relTouches = fr.touches.map {
+                        TouchSample(id: $0.id, tMs: rel, x: $0.x, y: $0.y, vx: $0.vx, vy: $0.vy, size: $0.size, state: $0.state)
+                    }
+                    for tc in relTouches {
                         trails[tc.id, default: []].append(tc)
                     }
-                    if !fr.touches.isEmpty { lastTouches = fr.touches }
+                    if !relTouches.isEmpty {
+                        lastTouches = relTouches
+                        elapsed = rel
+                    }
                 }
                 state.liveTrails = trails
                 state.activeTouches = lastTouches
-                state.liveElapsedMs = rec25.frames[sliceEnd - 1].tMs - rec25.frames[0].tMs
+                state.liveElapsedMs = elapsed
             }
         }
 
-        // 6. Confirmed: Easing Curve (#04)
+        // 6. Confirmed: Easing Curve (#04) with animated FactMachine checkmark + HugeIcons keycaps
         if let take04 = analyzeCapture(id: "mp_dekpba") {
             captureState(
                 filename: "06_confirmed_easing.png",
                 title: "Review: Easing Curve (#04)",
-                subtitle: "Morphed curve + sliding mini-modal specimen + Pasted badge"
+                subtitle: "Recessed ms capsule + FactMachine check morph + tactile macOS keycaps"
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.statusLine = "Pasted — Ease In-Out 1056 ms"
+                state.showConfirmCheck = true
+                state.checkDrawProgress = 1.0
                 state.refineMorphProgress = 1.0
                 state.specimenRevealProgress = 1.0
                 state.replayProgress = 0.42
@@ -217,7 +227,7 @@ public enum UISnapshotHarness {
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.statusLine = "Pasted — Floor Bounce 1752 ms"
+                state.showConfirmCheck = false
                 state.refineMorphProgress = 1.0
                 state.specimenRevealProgress = 1.0
                 state.replayProgress = 0.34
@@ -225,19 +235,20 @@ public enum UISnapshotHarness {
             }
         }
 
-        // 8. Confirmed: 2D Motion Path (#25)
+        // 8. Pure Light Sweep Mid-Reveal (60% sweep on #25)
         if let take25 = analyzeCapture(id: "mp_y52vqg") {
             captureState(
                 filename: "08_confirmed_path.png",
-                title: "Review: 2D Motion Path (#25)",
-                subtitle: "Pen-tool smooth cubic path + floating mini-modal specimen"
+                title: "Pure Light Sweep Reveal (#25 at 60%)",
+                subtitle: "Traveling luminous front straightening raw hand ink into fitted Pen-tool cubics"
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.statusLine = "Pasted — Position Path 1496 ms"
-                state.refineMorphProgress = 1.0
-                state.specimenRevealProgress = 1.0
-                state.replayProgress = 0.56
+                state.showConfirmCheck = false
+                state.checkDrawProgress = 0.0
+                state.refineMorphProgress = 0.60
+                state.specimenRevealProgress = 0.0
+                state.replayProgress = 0.0
                 state.lastTake = RecordedTake(id: take25.analysis.id, index: 3, frames: take25.frames, analysis: take25.analysis, isPreset: false)
             }
         }
@@ -247,11 +258,12 @@ public enum UISnapshotHarness {
             captureState(
                 filename: "09_confirmed_scale.png",
                 title: "Review: 2-Finger Scale (#14)",
-                subtitle: "Scaling frame specimen expanding cleanly around midpoint"
+                subtitle: "Clean ms telemetry only (no 1.00x->2.23x clutter) + scaling specimen"
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.statusLine = "Pasted — Scale 1.00x->2.23x 812 ms"
+                state.showConfirmCheck = true
+                state.checkDrawProgress = 1.0
                 state.refineMorphProgress = 1.0
                 state.specimenRevealProgress = 1.0
                 state.replayProgress = 0.65
@@ -264,11 +276,11 @@ public enum UISnapshotHarness {
             captureState(
                 filename: "10_confirmed_rotation.png",
                 title: "Review: 2-Finger Rotation (#11)",
-                subtitle: "Midpoint-normalized dial card specimen"
+                subtitle: "Midpoint-normalized dial card specimen + quiet ms capsule"
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.statusLine = "Pasted — Rotation -55 deg 1176 ms"
+                state.showConfirmCheck = false
                 state.refineMorphProgress = 1.0
                 state.specimenRevealProgress = 1.0
                 state.replayProgress = 0.52
@@ -276,16 +288,19 @@ public enum UISnapshotHarness {
             }
         }
 
-        // 11. Presets Drawer Open
+        // 11. Presets Drawer Open (Divider-free etched glass tray + Silk In-Out hovered + HugeIcons Draw keycap)
         captureState(
             filename: "11_presets_drawer.png",
-            title: "Presets Drawer (Menu)",
-            subtitle: "Personal motion presets, finish swatches & trigger hotkey (272 x 286 pt)"
+            title: "Cohesive Presets Drawer",
+            subtitle: "Shared etched-glass tray, zero dividers, HugeIcons Draw keycap, Silk In-Out hovered"
         ) { state in
             state.phase = .menu
+            if let silk = state.presets.first(where: { $0.name.localizedCaseInsensitiveContains("Silk") }) ?? state.presets.dropFirst(2).first {
+                state.hoveredPresetId = silk.id
+            }
         }
 
-        // 12–15. Alternate MacBook Aluminum Finishes (Armed + Easing specimen)
+        // 12–15. Alternate MacBook Aluminum Finishes (Light-sweep reveal on #25 showing finish-adaptive luminous ink)
         let finishes: [(MacBookFinish, String)] = [
             (.spaceGray, "12_finish_space_gray.png"),
             (.midnight, "13_finish_midnight.png"),
@@ -297,16 +312,17 @@ public enum UISnapshotHarness {
             captureState(
                 filename: fname,
                 title: "Finish: \(fin.displayTitle)",
-                subtitle: "Anodized aluminum chassis & glass contrast"
+                subtitle: "Finish-adaptive luminous ink, etched glass & tactile keycaps"
             ) { state in
                 state.finish = fin
                 if let tk = demoTake {
                     state.phase = .confirmed
                     state.didAutoPaste = true
-                    state.statusLine = "Pasted — Position Path 1496 ms"
-                    state.refineMorphProgress = 1.0
-                    state.specimenRevealProgress = 1.0
-                    state.replayProgress = 0.45
+                    state.showConfirmCheck = (fin == .silver)
+                    state.checkDrawProgress = 1.0
+                    state.refineMorphProgress = 0.60
+                    state.specimenRevealProgress = 0.0
+                    state.replayProgress = 0.0
                     state.lastTake = RecordedTake(id: tk.analysis.id, index: 1, frames: tk.frames, analysis: tk.analysis, isPreset: false)
                 } else {
                     state.phase = .armed

@@ -101,7 +101,114 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     }
 
     public var accentColor: Color {
-        Color(red: 0.96, green: 0.46, blue: 0.34)
+        switch self {
+        case .midnight:
+            return Color(red: 0.75, green: 0.92, blue: 1.00) // Cool pearl-ice
+        case .silver, .starlight:
+            return Color(red: 0.58, green: 0.39, blue: 0.20) // Deep warm bronze on pale glass
+        case .spaceBlack, .spaceGray:
+            return Color(red: 1.00, green: 0.83, blue: 0.60) // Warm honey amber
+        }
+    }
+
+    // MARK: - Finish-Adaptive Digital Touch Luminous Ink Tokens
+
+    /// Incandescent contact core right under the finger tip
+    public var inkCore: Color {
+        switch self {
+        case .midnight: return Color(red: 0.97, green: 0.99, blue: 1.00)
+        case .silver, .starlight: return Color(red: 1.00, green: 0.995, blue: 0.96)
+        case .spaceBlack, .spaceGray: return Color(red: 1.00, green: 0.97, blue: 0.92)
+        }
+    }
+
+    /// Inner luminous halo around the contact core
+    public var inkInnerLight: Color {
+        switch self {
+        case .midnight: return Color(red: 0.75, green: 0.92, blue: 1.00)
+        case .silver, .starlight: return Color(red: 1.00, green: 0.91, blue: 0.71)
+        case .spaceBlack, .spaceGray: return Color(red: 1.00, green: 0.83, blue: 0.60)
+        }
+    }
+
+    /// Cooling trail RGB components (hot -> old)
+    public var inkHotRGB: (Double, Double, Double) {
+        switch self {
+        case .midnight: return (0.97, 0.99, 1.00)
+        case .silver, .starlight: return (1.00, 0.98, 0.91)
+        case .spaceBlack, .spaceGray: return (1.00, 0.955, 0.88)
+        }
+    }
+
+    public var inkCoolRGB: (Double, Double, Double) {
+        switch self {
+        case .midnight: return (0.51, 0.73, 0.89)
+        case .silver, .starlight: return (0.58, 0.39, 0.20)
+        case .spaceBlack, .spaceGray: return (0.94, 0.58, 0.40)
+        }
+    }
+
+    /// Settled post-reveal hairline vector stroke
+    public var settledCurveInk: Color {
+        switch self {
+        case .midnight: return Color(red: 0.88, green: 0.91, blue: 0.95)
+        case .silver, .starlight: return Color(red: 0.20, green: 0.195, blue: 0.22)
+        case .spaceBlack, .spaceGray: return Color(red: 0.925, green: 0.915, blue: 0.89)
+        }
+    }
+
+    // MARK: - FactMachine-Inspired Tactile Keycap & Capsule Lighting Tokens
+
+    public var keycapFaceTop: Color {
+        switch self {
+        case .midnight: return Color(red: 0.80, green: 0.89, blue: 1.00).opacity(0.15)
+        case .silver, .starlight: return Color.white.opacity(0.54)
+        case .spaceBlack, .spaceGray: return Color.white.opacity(0.135)
+        }
+    }
+
+    public var keycapFaceBottom: Color {
+        switch self {
+        case .midnight: return Color(red: 0.65, green: 0.78, blue: 0.94).opacity(0.085)
+        case .silver, .starlight: return Color.white.opacity(0.28)
+        case .spaceBlack, .spaceGray: return Color.white.opacity(0.085)
+        }
+    }
+
+    public var keycapHairline: Color {
+        isLightFinish ? Color.black.opacity(0.20) : Color.black.opacity(0.46)
+    }
+
+    public var keycapInnerTop: Color {
+        switch self {
+        case .midnight: return Color(red: 0.86, green: 0.95, blue: 1.00).opacity(0.26)
+        case .silver, .starlight: return Color.white.opacity(0.84)
+        case .spaceBlack, .spaceGray: return Color.white.opacity(0.22)
+        }
+    }
+
+    public var keycapInnerBottom: Color {
+        isLightFinish ? Color.black.opacity(0.08) : Color.black.opacity(0.22)
+    }
+
+    public var keycapDropShadow: Color {
+        isLightFinish ? Color.black.opacity(0.14) : Color.black.opacity(0.32)
+    }
+
+    public var recessedCapsuleFill: Color {
+        isLightFinish ? Color.black.opacity(0.085) : Color.black.opacity(0.34)
+    }
+
+    public var checkInk: Color {
+        switch self {
+        case .midnight: return Color(red: 0.95, green: 0.98, blue: 1.00)
+        case .silver, .starlight: return Color(red: 0.43, green: 0.29, blue: 0.14)
+        case .spaceBlack, .spaceGray: return Color(red: 1.00, green: 0.97, blue: 0.92)
+        }
+    }
+
+    public var rowHoverFill: Color {
+        isLightFinish ? Color.black.opacity(0.065) : Color.white.opacity(0.085)
     }
 
     /// Auto-detect sensible default finish for this Mac, falling back to Space Gray / Space Black.

@@ -12,9 +12,9 @@ public enum HUDPhase: Equatable {
 }
 
 public enum MotionCurves {
-    /// Emil Kowalski-inspired crisp, fluid morph spring (fast, zero mushy wobble)
-    public static let morphSpring = Animation.spring(response: 0.30, dampingFraction: 0.84)
-    public static let hoverSpring = Animation.spring(response: 0.24, dampingFraction: 0.86)
+    /// Named easing curves (no springs in UI chrome)
+    public static let morphSpring = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.30)
+    public static let hoverSpring = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.18)
     public static let contentReveal = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.18)
     public static let contentExit = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.10)
 }
@@ -42,7 +42,7 @@ public final class MotionPadState: ObservableObject {
     public var visibleCardSize: CGSize {
         switch phase {
         case .standby:
-            return CGSize(width: isHoveringPill ? 142 : 108, height: 28)
+            return CGSize(width: isHoveringPill ? 148 : 96, height: 28)
         case .armed, .recording, .confirmed:
             return CGSize(width: 356, height: 234)
         case .menu:
@@ -65,13 +65,16 @@ public final class MotionPadState: ObservableObject {
     @Published public var lastTake: RecordedTake? = nil
     @Published public var presets: [MotionPreset] = PresetStore().allPresets()
     @Published public var activePresetId: String? = nil
+    @Published public var hoveredPresetId: String? = nil
     @Published public var statusLine: String = ""
     @Published public var didAutoPaste: Bool = false
 
-    // Replay & magic-morph animation clocks (0..1)
+    // Replay, light-sweep & animated FactMachine checkmark clocks (0..1)
     @Published public var replayProgress: Double = 0
     @Published public var refineMorphProgress: Double = 0
     @Published public var specimenRevealProgress: Double = 0
+    @Published public var showConfirmCheck: Bool = false
+    @Published public var checkDrawProgress: Double = 0
 
     public let isOneShotCapture: Bool
     public var onCommit: ((MotionAnalysis) -> Void)?
@@ -368,7 +371,7 @@ public final class MotionPadState: ObservableObject {
             for t in relTouches {
                 var arr = updatedTrails[t.id] ?? []
                 arr.append(t)
-                if arr.count > 180 { arr.removeFirst(arr.count - 180) }
+                if arr.count > 1200 { arr.removeFirst(arr.count - 1200) }
                 updatedTrails[t.id] = arr
             }
             liveTrails = updatedTrails
@@ -561,22 +564,35 @@ public final class MotionPadState: ObservableObject {
         replayProgress = 0
         refineMorphProgress = 0
         specimenRevealProgress = 0
+        showConfirmCheck = false
+        checkDrawProgress = 0
     }
 
     private func tickReplayClock() {
         guard phase == .confirmed, let analysis = currentAnalysis else { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - replayEpoch
 
-        // Phase 1 (0.0 -> 0.44s): Smooth "magic morph" from raw jagged stroke into clean refined curve/path
-        let rawMorph = min(1.0, max(0.0, elapsed / 0.44))
-        refineMorphProgress = CurveMath.evalCubicBezier(x: rawMorph, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
+        // Phase 1 (0.04 -> 0.40s): Pure luminous light sweep straightening raw stroke into fitted curve along arc length
+        let rawMorph = min(1.0, max(0.0, (elapsed - 0.04) / 0.36))
+        refineMorphProgress = CurveMath.evalCubicBezier(x: rawMorph, x1: 0.28, y1: 0.08, x2: 0.24, y2: 1.0)
 
-        // Phase 2 (0.28 -> 0.62s): Contextual visual specimen blooms smoothly in the center
-        let rawReveal = min(1.0, max(0.0, (elapsed - 0.28) / 0.34))
+        // FactMachine animated checkmark morph inside recessed duration capsule (0.10 -> 0.95s, draws over 200ms)
+        if !isOneShotCapture {
+            let shouldShow = elapsed >= 0.10 && elapsed < 0.98
+            if showConfirmCheck != shouldShow { showConfirmCheck = shouldShow }
+            let rawChk = min(1.0, max(0.0, (elapsed - 0.14) / 0.20))
+            checkDrawProgress = CurveMath.evalCubicBezier(x: rawChk, x1: 0.32, y1: 0.0, x2: 0.15, y2: 1.0)
+        } else {
+            showConfirmCheck = false
+            checkDrawProgress = 0
+        }
+
+        // Phase 2 (0.34 -> 0.64s): Contextual visual specimen fades in cleanly as guide recedes
+        let rawReveal = min(1.0, max(0.0, (elapsed - 0.34) / 0.30))
         specimenRevealProgress = CurveMath.evalCubicBezier(x: rawReveal, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
 
-        // Phase 3 (continuous smooth specimen loop starting cleanly after morph begins settling)
-        let loopElapsed = max(0.0, elapsed - 0.32)
+        // Phase 3 (continuous smooth specimen loop)
+        let loopElapsed = max(0.0, elapsed - 0.36)
         let durSec = max(0.22, analysis.timing.scaledDurationMs / 1000.0)
         let cycleSec = durSec + 0.55
         let phaseInCycle = loopElapsed.truncatingRemainder(dividingBy: cycleSec)

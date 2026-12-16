@@ -31,45 +31,10 @@ public struct TrackpadCanvasView: View {
         let finish = state.finish
         GeometryReader { geo in
             ZStack {
-                // Matte etched trackpad glass
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: finish.trackpadGradient,
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
+                // Unified recessed matte etched glass (shared with Presets drawer, zero orange recording border)
+                EtchedGlassSurface(finish: finish, cornerRadius: 12)
 
-                // Fine metallic/etched-glass grain texture (cached offscreen image)
-                Image(nsImage: MetallicNoiseTexture.tileImage)
-                    .resizable(resizingMode: .tile)
-                    .opacity(finish.isLightFinish ? 0.05 : 0.032)
-                    .blendMode(.overlay)
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .allowsHitTesting(false)
-
-                // Recessed bevel rim
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.black.opacity(finish.isLightFinish ? 0.22 : 0.58),
-                                Color.black.opacity(finish.isLightFinish ? 0.08 : 0.18),
-                                finish.specularTopHighlight.opacity(0.6)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1.2
-                    )
-
-                if state.phase == .recording {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(finish.accentColor.opacity(0.65), lineWidth: 1.2)
-                }
-
-                // Canvas layer: live capture OR magic-morph curve refinement
+                // Canvas layer: Digital Touch live ink OR sleek luminous light-sweep refinement
                 Canvas { ctx, size in
                     if state.phase == .recording || state.phase == .armed {
                         drawLiveCapture(ctx: &ctx, size: size, finish: finish)
@@ -77,14 +42,14 @@ public struct TrackpadCanvasView: View {
                         drawMagicMorphCurve(ctx: &ctx, size: size, finish: finish)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                // Contextual visual specimen blooming smoothly in the center once the curve refines!
+                // Contextual visual specimen blooming smoothly in the center once the curve refines
                 if state.phase == .confirmed, let analysis = state.currentAnalysis {
                     contextualSpecimen(analysis: analysis, size: geo.size, finish: finish)
                         .opacity(state.specimenRevealProgress)
-                        .scaleEffect(0.88 + 0.12 * state.specimenRevealProgress)
-                        .blur(radius: CGFloat((1.0 - state.specimenRevealProgress) * 3.0))
+                        .scaleEffect(0.90 + 0.10 * state.specimenRevealProgress)
+                        .blur(radius: CGFloat((1.0 - state.specimenRevealProgress) * 2.4))
                         .allowsHitTesting(false)
                 }
 
@@ -94,125 +59,361 @@ public struct TrackpadCanvasView: View {
                          ? "Lift finger"
                          : (state.isHandsFreeLocked ? "Locked  /  Move fingers" : "Draw motion"))
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(finish.primaryInk.opacity(0.42))
+                        .foregroundStyle(finish.primaryInk.opacity(0.40))
                         .allowsHitTesting(false)
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .gesture(
                 DragGesture(minimumDistance: 2)
                     .onChanged { value in
                         let nx = max(0, min(1, value.location.x / max(1, geo.size.width)))
-                        let ny = max(0, min(1, value.location.y / max(1, geo.size.height)))
+                        let ny = 1.0 - max(0, min(1, value.location.y / max(1, geo.size.height)))
                         state.injectPointerDrag(normalizedPoint: CGPoint(x: nx, y: ny), isEnded: false)
                     }
                     .onEnded { value in
                         let nx = max(0, min(1, value.location.x / max(1, geo.size.width)))
-                        let ny = max(0, min(1, value.location.y / max(1, geo.size.height)))
+                        let ny = 1.0 - max(0, min(1, value.location.y / max(1, geo.size.height)))
                         state.injectPointerDrag(normalizedPoint: CGPoint(x: nx, y: ny), isEnded: true)
                     }
             )
         }
     }
 
-    // MARK: - Live Touch Capture
+    // MARK: - Inset Hardware Coordinate Mapping (Flips y=0 Bottom -> Screen Top cleanly without rim clipping)
+
+    private func mapPadPoint(x: Double, y: Double, size: CGSize) -> CGPoint {
+        let padX: CGFloat = 24
+        let padTop: CGFloat = 20
+        let padBottom: CGFloat = 44
+        let uw = max(1, size.width - padX * 2)
+        let uh = max(1, size.height - padTop - padBottom)
+        return CGPoint(
+            x: padX + CGFloat(x) * uw,
+            y: padTop + CGFloat(1.0 - y) * uh
+        )
+    }
+
+    private func smoothstep(_ e0: Double, _ e1: Double, _ x: Double) -> Double {
+        let t = max(0.0, min(1.0, (x - e0) / max(1e-5, e1 - e0)))
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    private func drawLuminousTip(ctx: inout GraphicsContext, at pt: CGPoint, finish: MacBookFinish, secondary: Bool = false, scale: CGFloat = 1.0) {
+        let bloomScale: Double = finish.isLightFinish ? 0.62 : 1.0
+        let core = secondary ? Color(red: 0.94, green: 0.98, blue: 1.00) : finish.inkCore
+        let inner = secondary ? Color(red: 0.68, green: 0.88, blue: 1.00) : finish.inkInnerLight
+        let outer = secondary ? Color(red: 0.45, green: 0.72, blue: 0.94) : finish.accentColor
+
+        // Atmospheric bloom (sigma ~11 pt)
+        let rAtmo = 28.0 * scale
+        let atmoRect = CGRect(x: pt.x - rAtmo, y: pt.y - rAtmo, width: rAtmo * 2, height: rAtmo * 2)
+        ctx.fill(
+            Path(ellipseIn: atmoRect),
+            with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: inner.opacity(0.36 * bloomScale * Double(scale)), location: 0.0),
+                    .init(color: outer.opacity(0.14 * bloomScale * Double(scale)), location: 0.42),
+                    .init(color: outer.opacity(0.0), location: 1.0)
+                ]),
+                center: pt,
+                startRadius: 0,
+                endRadius: rAtmo
+            )
+        )
+
+        // Inner concentrated light halo (7 pt)
+        let rInner = 8.5 * scale
+        let innerRect = CGRect(x: pt.x - rInner, y: pt.y - rInner, width: rInner * 2, height: rInner * 2)
+        ctx.fill(
+            Path(ellipseIn: innerRect),
+            with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: core, location: 0.0),
+                    .init(color: inner.opacity(0.88), location: 0.48),
+                    .init(color: inner.opacity(0.0), location: 1.0)
+                ]),
+                center: pt,
+                startRadius: 0,
+                endRadius: rInner
+            )
+        )
+
+        // Incandescent contact core (3.5 pt diameter)
+        let rCore = 2.0 * scale
+        let coreRect = CGRect(x: pt.x - rCore, y: pt.y - rCore, width: rCore * 2, height: rCore * 2)
+        ctx.fill(Path(ellipseIn: coreRect), with: .color(core))
+    }
+
+    /// Smooth quadratic midpoint path through densely sampled points (zero polygonal kinks or per-segment cap beads).
+    private func smoothPolyline(_ pts: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = pts.first else { return path }
+        path.move(to: first)
+        if pts.count == 2 {
+            path.addLine(to: pts[1])
+            return path
+        }
+        for i in 1..<(pts.count - 1) {
+            let mid = CGPoint(
+                x: (pts[i].x + pts[i + 1].x) * 0.5,
+                y: (pts[i].y + pts[i + 1].y) * 0.5
+            )
+            path.addQuadCurve(to: mid, control: pts[i])
+        }
+        if let last = pts.last {
+            path.addLine(to: last)
+        }
+        return path
+    }
+
+    /// Catmull-Rom upsampler so sparse fitted paths render as glass-smooth optical curves.
+    private func catmullRomResample(_ pts: [CGPoint], targetCount: Int) -> [CGPoint] {
+        guard pts.count >= 2, targetCount >= 2 else { return pts }
+        if pts.count == 2 {
+            return (0..<targetCount).map { idx in
+                let u = CGFloat(idx) / CGFloat(targetCount - 1)
+                return CGPoint(x: pts[0].x + (pts[1].x - pts[0].x) * u, y: pts[0].y + (pts[1].y - pts[0].y) * u)
+            }
+        }
+        let segs = pts.count - 1
+        var out: [CGPoint] = []
+        out.reserveCapacity(targetCount)
+        for idx in 0..<targetCount {
+            let scaled = Double(idx) / Double(targetCount - 1) * Double(segs)
+            let i = min(segs - 1, Int(floor(scaled)))
+            let t = CGFloat(scaled - Double(i))
+            let p0 = pts[max(0, i - 1)]
+            let p1 = pts[i]
+            let p2 = pts[min(pts.count - 1, i + 1)]
+            let p3 = pts[min(pts.count - 1, i + 2)]
+            let t2 = t * t
+            let t3 = t2 * t
+            let x = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3)
+            let y = 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3)
+            out.append(CGPoint(x: x, y: y))
+        }
+        return out
+    }
+
+    /// Extract a continuous sub-array of points between normalized arc positions [sStart, sEnd].
+    private func sliceArcPoints(_ pts: [CGPoint], cumArc: [Double], totalArc: Double, from sStart: Double, to sEnd: Double) -> [CGPoint] {
+        guard pts.count >= 2, sEnd > sStart else { return [] }
+        let a = max(0.0, min(1.0, sStart))
+        let b = max(a, min(1.0, sEnd))
+
+        func pointAt(_ sTarget: Double) -> CGPoint {
+            let target = sTarget * totalArc
+            for i in 1..<pts.count {
+                if cumArc[i] >= target {
+                    let segLen = max(1e-6, cumArc[i] - cumArc[i - 1])
+                    let u = CGFloat(max(0.0, min(1.0, (target - cumArc[i - 1]) / segLen)))
+                    return CGPoint(
+                        x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * u,
+                        y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * u
+                    )
+                }
+            }
+            return pts[pts.count - 1]
+        }
+
+        var result: [CGPoint] = [pointAt(a)]
+        for i in 1..<(pts.count - 1) {
+            let s = cumArc[i] / totalArc
+            if s > a && s < b {
+                result.append(pts[i])
+            }
+        }
+        result.append(pointAt(b))
+        return result
+    }
+
+    // MARK: - Digital Touch Live Capture Ink
 
     private func drawLiveCapture(ctx: inout GraphicsContext, size: CGSize, finish: MacBookFinish) {
         let sortedIds = state.liveTrails.keys.sorted()
+        let nowMs = state.liveElapsedMs
+        let bloomScale: Double = finish.isLightFinish ? 0.55 : 1.0
+
         for (colorIdx, fingerId) in sortedIds.enumerated() {
             guard let samples = state.liveTrails[fingerId], samples.count >= 2 else { continue }
-            let col = FingerPalette.color(for: colorIdx)
-            var trail = Path()
-            for (i, s) in samples.enumerated() {
-                let pt = CGPoint(x: s.x * size.width, y: s.y * size.height)
-                if i == 0 { trail.move(to: pt) } else { trail.addLine(to: pt) }
+            let isSecondary = colorIdx > 0
+            let hotRGB = isSecondary ? (0.94, 0.98, 1.00) : finish.inkHotRGB
+            let coolRGB = isSecondary ? (0.50, 0.74, 0.92) : finish.inkCoolRGB
+            let innerGlowColor = isSecondary ? Color(red: 0.68, green: 0.88, blue: 1.00) : finish.inkInnerLight
+
+            let allPts = samples.map { mapPadPoint(x: $0.x, y: $0.y, size: size) }
+            let fullPath = smoothPolyline(allPts)
+
+            // 1. Continuous base cooled trail — single smooth path (zero per-segment cap beads)
+            ctx.stroke(
+                fullPath,
+                with: .color(Color(red: coolRGB.0, green: coolRGB.1, blue: coolRGB.2).opacity(0.64)),
+                style: StrokeStyle(lineWidth: 1.85, lineCap: .round, lineJoin: .round)
+            )
+
+            // 2. Layered continuous hot-tail subpaths from the active tip backward (optical heat cooling)
+            let bands: [(maxAgeMs: Double, heat: Double)] = [
+                (260.0, 0.16),
+                (175.0, 0.34),
+                (115.0, 0.56),
+                (70.0,  0.78),
+                (36.0,  0.96),
+            ]
+            for band in bands {
+                guard let firstHotIdx = samples.firstIndex(where: { max(0.0, nowMs - $0.tMs) <= band.maxAgeMs }) else { continue }
+                let startIdx = max(0, firstHotIdx - 1)
+                guard samples.count - startIdx >= 2 else { continue }
+                let subPts = Array(allPts[startIdx..<allPts.count])
+                let subPath = smoothPolyline(subPts)
+                let h = band.heat
+
+                // Volumetric near bloom along the active hot head
+                ctx.stroke(
+                    subPath,
+                    with: .color(innerGlowColor.opacity(0.11 * bloomScale * h)),
+                    style: StrokeStyle(lineWidth: CGFloat(3.0 + 7.5 * h), lineCap: .round, lineJoin: .round)
+                )
+
+                // Hotter inner filament
+                let r = coolRGB.0 + (hotRGB.0 - coolRGB.0) * h
+                let g = coolRGB.1 + (hotRGB.1 - coolRGB.1) * h
+                let bl = coolRGB.2 + (hotRGB.2 - coolRGB.2) * h
+                ctx.stroke(
+                    subPath,
+                    with: .color(Color(red: r, green: g, blue: bl).opacity(0.32 + 0.62 * h)),
+                    style: StrokeStyle(lineWidth: CGFloat(1.75 + 0.80 * h), lineCap: .round, lineJoin: .round)
+                )
             }
-            ctx.stroke(trail, with: .color(col.opacity(0.75)), style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
         }
 
         if state.activeTouches.count == 2 {
             let a = state.activeTouches[0]
             let b = state.activeTouches[1]
-            let pa = CGPoint(x: a.x * size.width, y: a.y * size.height)
-            let pb = CGPoint(x: b.x * size.width, y: b.y * size.height)
+            let pa = mapPadPoint(x: a.x, y: a.y, size: size)
+            let pb = mapPadPoint(x: b.x, y: b.y, size: size)
             let mid = CGPoint(x: (pa.x + pb.x) * 0.5, y: (pa.y + pb.y) * 0.5)
-            let radius = hypot(pb.x - pa.x, pb.y - pa.y) * 0.5
 
             var span = Path()
             span.move(to: pa)
             span.addLine(to: pb)
-            ctx.stroke(span, with: .color(finish.primaryInk.opacity(0.28)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            ctx.stroke(span, with: .color(finish.primaryInk.opacity(0.14)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
-            let ring = Path(ellipseIn: CGRect(x: mid.x - radius, y: mid.y - radius, width: radius * 2, height: radius * 2))
-            ctx.stroke(ring, with: .color(finish.primaryInk.opacity(0.14)), lineWidth: 1)
-
-            let anchor = Path(ellipseIn: CGRect(x: mid.x - 3.5, y: mid.y - 3.5, width: 7, height: 7))
-            ctx.fill(anchor, with: .color(finish.primaryInk.opacity(0.8)))
+            let anchor = Path(ellipseIn: CGRect(x: mid.x - 2.5, y: mid.y - 2.5, width: 5, height: 5))
+            ctx.fill(anchor, with: .color(finish.primaryInk.opacity(0.45)))
         }
 
         for (idx, touch) in state.activeTouches.enumerated() {
             let colorIdx = sortedIds.firstIndex(of: touch.id) ?? idx
-            let col = FingerPalette.color(for: colorIdx)
-            let pt = CGPoint(x: touch.x * size.width, y: touch.y * size.height)
-            let halo = Path(ellipseIn: CGRect(x: pt.x - 13, y: pt.y - 13, width: 26, height: 26))
-            ctx.fill(halo, with: .color(col.opacity(0.18)))
-            let dot = Path(ellipseIn: CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11))
-            ctx.fill(dot, with: .color(col))
+            let pt = mapPadPoint(x: touch.x, y: touch.y, size: size)
+            drawLuminousTip(ctx: &ctx, at: pt, finish: finish, secondary: colorIdx > 0, scale: 1.0)
         }
     }
 
-    // MARK: - Phase 1: Magic Morph (Raw Stroke -> Silky Refined Curve / 2D Loop)
+    // MARK: - Phase 1: Pure Luminous Light-Sweep Refinement (Raw -> Crisp Fitted Curve)
 
     private func drawMagicMorphCurve(ctx: inout GraphicsContext, size: CGSize, finish: MacBookFinish) {
         guard let analysis = state.currentAnalysis else { return }
-        let morph = state.refineMorphProgress
-        // Curve glows brightly during the morph, then settles gently into a crisp background guide behind the specimen
-        let guideOpacity = 0.85 - 0.56 * state.specimenRevealProgress
+        let sweep = state.refineMorphProgress
+        let settledAlpha = 0.84 - 0.50 * state.specimenRevealProgress
+        let bloomScale: Double = finish.isLightFinish ? 0.55 : 1.0
 
         if analysis.detectedKind == .path, let pathFit = analysis.fits.path,
            pathFit.sampledPoints.count >= 2, pathFit.rawPoints.count == pathFit.sampledPoints.count {
-            // Morph raw shaky 2D stroke -> silky smoothed 2D loop in-place!
-            var morphed = Path()
-            for i in 0..<pathFit.sampledPoints.count {
-                let raw = pathFit.rawPoints[i]
-                let smooth = pathFit.sampledPoints[i]
-                let x = (raw.x + (smooth.x - raw.x) * morph) * size.width
-                let y = (raw.y + (smooth.y - raw.y) * morph) * size.height
-                let pt = CGPoint(x: x, y: y)
-                if i == 0 { morphed.move(to: pt) } else { morphed.addLine(to: pt) }
-            }
-            ctx.stroke(
-                morphed,
-                with: .color(finish.primaryInk.opacity(guideOpacity)),
-                style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
-            )
+            let rawCG = pathFit.rawPoints.map { mapPadPoint(x: $0.x, y: $0.y, size: size) }
+            let fitCG = pathFit.sampledPoints.map { mapPadPoint(x: $0.x, y: $0.y, size: size) }
+            let denseRaw = catmullRomResample(rawCG, targetCount: 160)
+            let denseFit = catmullRomResample(fitCG, targetCount: 160)
+            let n = denseFit.count
 
-            // Luminous magic-refine pulse sweeping along the path during morph
-            if morph < 0.99 {
-                let pulseIdx = min(pathFit.sampledPoints.count - 1, max(0, Int(round(morph * Double(pathFit.sampledPoints.count - 1)))))
-                let s = pathFit.sampledPoints[pulseIdx]
-                let pt = CGPoint(x: s.x * size.width, y: s.y * size.height)
-                let glow = Path(ellipseIn: CGRect(x: pt.x - 16, y: pt.y - 16, width: 32, height: 32))
-                ctx.fill(glow, with: .color(finish.accentColor.opacity(0.32 * (1.0 - morph))))
+            var cumArc = [Double](repeating: 0, count: n)
+            for i in 1..<n {
+                cumArc[i] = cumArc[i - 1] + hypot(Double(denseFit[i].x - denseFit[i - 1].x), Double(denseFit[i].y - denseFit[i - 1].y))
+            }
+            let totalArc = max(1e-5, cumArc.last ?? 1e-5)
+
+            let morphedPts: [CGPoint] = (0..<n).map { i in
+                let s = cumArc[i] / totalArc
+                let localM = CGFloat(sweep >= 0.99 ? 1.0 : (1.0 - smoothstep(sweep - 0.10, sweep + 0.10, s)))
+                let r = denseRaw[i]
+                let f = denseFit[i]
+                return CGPoint(x: r.x + (f.x - r.x) * localM, y: r.y + (f.y - r.y) * localM)
+            }
+
+            if sweep >= 0.99 {
+                let guide = smoothPolyline(morphedPts)
+                ctx.stroke(
+                    guide,
+                    with: .color(finish.settledCurveInk.opacity(settledAlpha)),
+                    style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+                )
+            } else {
+                let coolRGB = finish.inkCoolRGB
+
+                // 1. Un-swept raw warm ink ahead of the luminous front (single continuous smooth path)
+                let aheadPts = sliceArcPoints(morphedPts, cumArc: cumArc, totalArc: totalArc, from: sweep, to: 1.0)
+                if aheadPts.count >= 2 {
+                    ctx.stroke(
+                        smoothPolyline(aheadPts),
+                        with: .color(Color(red: coolRGB.0, green: coolRGB.1, blue: coolRGB.2).opacity(0.56)),
+                        style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+                    )
+                }
+
+                // 2. Settled neutral vector guide behind the luminous front (single continuous smooth path)
+                let behindPts = sliceArcPoints(morphedPts, cumArc: cumArc, totalArc: totalArc, from: 0.0, to: sweep)
+                if behindPts.count >= 2 {
+                    ctx.stroke(
+                        smoothPolyline(behindPts),
+                        with: .color(finish.settledCurveInk.opacity(0.68)),
+                        style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+                    )
+                }
+
+                // 3. Concentric continuous light-sweep bloom bands centered at `sweep`
+                let glowBands: [(halfWidth: Double, bloomAlpha: Double, bloomWidth: CGFloat, coreAlpha: Double, coreWidth: CGFloat)] = [
+                    (0.115, 0.14, 7.2, 0.18, 2.2),
+                    (0.072, 0.22, 5.2, 0.42, 2.0),
+                    (0.038, 0.30, 3.6, 0.78, 1.9),
+                    (0.016, 0.36, 2.4, 0.96, 1.7),
+                ]
+                for band in glowBands {
+                    let sub = sliceArcPoints(morphedPts, cumArc: cumArc, totalArc: totalArc, from: sweep - band.halfWidth, to: sweep + band.halfWidth)
+                    guard sub.count >= 2 else { continue }
+                    let p = smoothPolyline(sub)
+                    ctx.stroke(
+                        p,
+                        with: .color(finish.inkInnerLight.opacity(band.bloomAlpha * bloomScale)),
+                        style: StrokeStyle(lineWidth: band.bloomWidth, lineCap: .round, lineJoin: .round)
+                    )
+                    ctx.stroke(
+                        p,
+                        with: .color(finish.inkCore.opacity(band.coreAlpha)),
+                        style: StrokeStyle(lineWidth: band.coreWidth, lineCap: .round, lineJoin: .round)
+                    )
+                }
+
+                let headPt = behindPts.last ?? morphedPts[0]
+                drawLuminousTip(ctx: &ctx, at: headPt, finish: finish, scale: CGFloat(0.84 * (1.0 - sweep * 0.35)))
             }
             return
         }
 
         if analysis.detectedKind == .rotation || analysis.detectedKind == .scale || analysis.detectedKind == .transform {
-            // Draw delicate radial calibration ring centered on the glass
             let cx = size.width * 0.5
-            let cy = size.height * 0.48
-            let r: CGFloat = 52
+            let cy = size.height * 0.46
+            let r: CGFloat = 50
             let ring = Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
-            ctx.stroke(ring, with: .color(finish.primaryInk.opacity(0.14)), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+            ctx.stroke(ring, with: .color(finish.settledCurveInk.opacity(0.14)), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
             return
         }
 
-        // 1D Curve morph (Easing, Spring, Bounce): morph raw 1D finger values -> refined tangential curve / bounce keyframes
+        // 1D Curve light sweep (Easing, Spring, Bounce)
         let padX: CGFloat = 34
-        let padY: CGFloat = 32
-        let w = size.width - padX * 2
-        let h = size.height - padY * 2 - 14
+        let padTop: CGFloat = 28
+        let padBot: CGFloat = 52
+        let w = max(1, size.width - padX * 2)
+        let h = max(1, size.height - padTop - padBot)
 
         let count = max(2, analysis.rawCurve.count)
         var rawVals: [Double] = []
@@ -222,37 +423,64 @@ public struct TrackpadCanvasView: View {
             rawVals.append(pt.value)
             fitVals.append(evalValue(analysis: analysis, t: pt.t))
         }
-        let allV = rawVals + fitVals
-        let minV = min(-0.05, (allV.min() ?? 0.0) - 0.05)
-        let maxV = max(1.08, (allV.max() ?? 1.0) + 0.05)
+        let allV = rawVals + fitVals + [0.0, 1.0]
+        let minV = (allV.min() ?? 0.0) - 0.04
+        let maxV = max(minV + 0.2, (allV.max() ?? 1.0) + 0.04)
         let spanV = max(0.2, maxV - minV)
 
         func pt(t: Double, v: Double) -> CGPoint {
-            CGPoint(x: padX + CGFloat(t) * w, y: padY + CGFloat(1.0 - (v - minV) / spanV) * h)
+            CGPoint(x: padX + CGFloat(t) * w, y: padTop + CGFloat(1.0 - (v - minV) / spanV) * h)
         }
 
-        var morphed = Path()
-        for i in 0..<count {
-            let t = analysis.rawCurve[i].t
-            let v = rawVals[i] + (fitVals[i] - rawVals[i]) * morph
-            let p = pt(t: t, v: v)
-            if i == 0 { morphed.move(to: p) } else { morphed.addLine(to: p) }
-        }
-        ctx.stroke(
-            morphed,
-            with: .color(finish.primaryInk.opacity(guideOpacity)),
-            style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
-        )
-
-        // Luminous refinement spark sweeping cleanly along the curve as it locks in
-        if morph < 0.99 {
-            let idx = min(count - 1, max(0, Int(round(morph * Double(count - 1)))))
-            let t = analysis.rawCurve[idx].t
-            let p = pt(t: t, v: fitVals[idx])
-            let glow = Path(ellipseIn: CGRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32))
-            ctx.fill(glow, with: .color(finish.accentColor.opacity(0.36 * (1.0 - morph))))
-            let core = Path(ellipseIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
-            ctx.fill(core, with: .color(finish.accentColor))
+        if sweep >= 0.99 {
+            var guide = Path()
+            for i in 0..<count {
+                let p = pt(t: analysis.rawCurve[i].t, v: fitVals[i])
+                if i == 0 { guide.move(to: p) } else { guide.addLine(to: p) }
+            }
+            ctx.stroke(
+                guide,
+                with: .color(finish.settledCurveInk.opacity(settledAlpha)),
+                style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+            )
+        } else {
+            let pts: [CGPoint] = (0..<count).map { i in
+                let t = analysis.rawCurve[i].t
+                let m = 1.0 - smoothstep(sweep - 0.12, sweep + 0.12, t)
+                return pt(t: t, v: rawVals[i] + (fitVals[i] - rawVals[i]) * m)
+            }
+            var cumT = [Double](repeating: 0, count: count)
+            for i in 0..<count { cumT[i] = analysis.rawCurve[i].t }
+            let behindPts = sliceArcPoints(pts, cumArc: cumT, totalArc: 1.0, from: 0.0, to: sweep)
+            if behindPts.count >= 2 {
+                ctx.stroke(
+                    smoothPolyline(behindPts),
+                    with: .color(finish.settledCurveInk.opacity(0.68)),
+                    style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+                )
+            }
+            let glowBands: [(halfWidth: Double, bloomAlpha: Double, bloomWidth: CGFloat, coreAlpha: Double, coreWidth: CGFloat)] = [
+                (0.11, 0.14, 7.0, 0.20, 2.1),
+                (0.06, 0.24, 4.8, 0.52, 1.9),
+                (0.025, 0.34, 3.0, 0.90, 1.7),
+            ]
+            for band in glowBands {
+                let sub = sliceArcPoints(pts, cumArc: cumT, totalArc: 1.0, from: sweep - band.halfWidth, to: sweep + band.halfWidth)
+                guard sub.count >= 2 else { continue }
+                let p = smoothPolyline(sub)
+                ctx.stroke(
+                    p,
+                    with: .color(finish.inkInnerLight.opacity(band.bloomAlpha * bloomScale)),
+                    style: StrokeStyle(lineWidth: band.bloomWidth, lineCap: .round, lineJoin: .round)
+                )
+                ctx.stroke(
+                    p,
+                    with: .color(finish.inkCore.opacity(band.coreAlpha)),
+                    style: StrokeStyle(lineWidth: band.coreWidth, lineCap: .round, lineJoin: .round)
+                )
+            }
+            let headPt = behindPts.last ?? pts[0]
+            drawLuminousTip(ctx: &ctx, at: headPt, finish: finish, scale: CGFloat(0.84 * (1.0 - sweep * 0.35)))
         }
     }
 
@@ -271,14 +499,15 @@ public struct TrackpadCanvasView: View {
                 let i0 = min(pts.count - 1, max(0, Int(floor(fIdx))))
                 let i1 = min(pts.count - 1, i0 + 1)
                 let frac = fIdx - Double(i0)
-                let x = (pts[i0].x + (pts[i1].x - pts[i0].x) * frac) * size.width
-                let y = (pts[i0].y + (pts[i1].y - pts[i0].y) * frac) * size.height
+                let nx = pts[i0].x + (pts[i1].x - pts[i0].x) * frac
+                let ny = pts[i0].y + (pts[i1].y - pts[i0].y) * frac
+                let pos = mapPadPoint(x: nx, y: ny, size: size)
                 let vx = pts[i1].x - pts[i0].x
                 let subtleTilt = max(-10.0, min(10.0, vx * 120.0))
 
                 miniModalCard(finish: finish)
                     .rotationEffect(.degrees(subtleTilt))
-                    .position(x: x, y: y)
+                    .position(x: pos.x, y: pos.y)
             }
 
         case .easing:

@@ -365,22 +365,22 @@ public enum CurveFitters {
 
     /// Fit an analytical damped spring to a normalized 1D curve given its real duration in ms.
     public static func fitSpring(to curve: [CurvePoint], durationMs: Double) -> SpringFit {
-        // Fit a tactile, physically grounded damped spring (preventing sluggish k=20 when hand performs slowly)
-        let effectiveDurationSec = max(0.18, min(0.95, durationMs / 1000.0))
-        let ts = curve.map { $0.t * effectiveDurationSec }
+        // Fit analytical damped spring over the EXACT curve duration (never silently time-warped!)
+        let durationSec = max(0.12, durationMs / 1000.0)
+        let ts = curve.map { $0.t * durationSec }
         let ys = curve.map(\.value)
 
         func objective(_ p: [Double]) -> Double {
-            let stiffness = max(90.0, min(900.0, p[0]))
+            let stiffness = max(45.0, min(1100.0, p[0]))
             let omega0 = sqrt(stiffness)
-            let minDamp = max(7.0, 2.0 * omega0 * 0.28)
-            let maxDamp = min(90.0, 2.0 * omega0 * 1.10)
+            let minDamp = max(4.0, 2.0 * omega0 * 0.22)
+            let maxDamp = min(100.0, 2.0 * omega0 * 1.05)
             let damping = max(minDamp, min(maxDamp, p[1]))
-            let v0 = max(-4.0, min(12.0, p[2]))
+            let v0 = max(-5.0, min(14.0, p[2]))
             var penalty = 0.0
-            if p[0] < 90 || p[0] > 900 { penalty += 0.05 * abs(p[0] - stiffness) }
+            if p[0] < 45 || p[0] > 1100 { penalty += 0.05 * abs(p[0] - stiffness) }
             if p[1] < minDamp || p[1] > maxDamp { penalty += 0.1 * abs(p[1] - damping) }
-            if p[2] < -4 || p[2] > 12 { penalty += 0.1 * abs(p[2] - v0) }
+            if p[2] < -5 || p[2] > 14 { penalty += 0.1 * abs(p[2] - v0) }
 
             var sumSq = 0.0
             for i in 0..<ts.count {
@@ -391,18 +391,18 @@ public enum CurveFitters {
             return sqrt(sumSq / Double(max(1, ts.count))) + penalty
         }
 
-        let baseOmega = max(10.0, min(30.0, 6.0 / effectiveDurationSec))
+        let baseOmega = max(7.0, min(32.0, 6.2 / durationSec))
         let baseK = baseOmega * baseOmega
         let baseC = 2.0 * baseOmega
-        let initVelGuess = curve.first.map { max(-2.0, min(8.0, $0.velocity / effectiveDurationSec * 0.25)) } ?? 0.0
+        let initVelGuess = curve.first.map { max(-2.0, min(10.0, $0.velocity / durationSec * 0.25)) } ?? 0.0
 
         let seeds: [[Double]] = [
-            [baseK, baseC * 0.65, 0.0],
-            [baseK * 1.3, baseC * 0.45, initVelGuess],
-            [baseK * 0.85, baseC * 0.38, 0.0],
-            [240.0, 15.0, 0.0],
-            [360.0, 22.0, 0.0],
-            [440.0, 28.0, 1.5]
+            [baseK, baseC * 0.60, 0.0],
+            [baseK * 1.4, baseC * 0.40, initVelGuess],
+            [baseK * 0.8, baseC * 0.32, 0.0],
+            [180.0, 12.0, 0.0],
+            [320.0, 19.0, 0.0],
+            [440.0, 26.0, 1.5]
         ]
 
         var bestParams = seeds[0]
@@ -412,7 +412,7 @@ public enum CurveFitters {
             let res = CurveMath.nelderMead(
                 initial: seed,
                 step: [max(25.0, seed[0] * 0.25), max(3.0, seed[1] * 0.25), 1.2],
-                maxIterations: 220,
+                maxIterations: 240,
                 tolerance: 1e-6,
                 cost: objective
             )
@@ -422,12 +422,12 @@ public enum CurveFitters {
             }
         }
 
-        let stiffness = max(90.0, min(900.0, bestParams[0]))
+        let stiffness = max(45.0, min(1100.0, bestParams[0]))
         let omega0 = sqrt(stiffness)
-        let minDamp = max(7.0, 2.0 * omega0 * 0.28)
-        let maxDamp = min(90.0, 2.0 * omega0 * 1.10)
+        let minDamp = max(4.0, 2.0 * omega0 * 0.22)
+        let maxDamp = min(100.0, 2.0 * omega0 * 1.05)
         let damping = max(minDamp, min(maxDamp, bestParams[1]))
-        let v0 = max(-4.0, min(12.0, bestParams[2]))
+        let v0 = max(-5.0, min(14.0, bestParams[2]))
 
         let preds = ts.map { CurveMath.evalSpring(tSec: $0, mass: 1.0, stiffness: stiffness, damping: damping, initialVelocity: v0) }
         var sumSq = 0.0
@@ -514,44 +514,74 @@ public enum CurveFitters {
         // Number of true direction reversals (e.g., 0->1->0.7->1 has 2 reversals: peak at 1 and trough at 0.7)
         let significantReversals = max(0, extremaIndices.count - 2)
 
-        // Build smooth parabolic gravity arcs between bounce keyframes instead of jagged straight zig-zags!
-        let extremaKfs = extremaIndices.map { idx -> Keyframe1D in
+        // Build true gravity-bounce keyframes:
+        // 1. Snap every floor-side impact (>= 0.80) cleanly to 1.00 (no floating impacts, zero floor holds!)
+        // 2. Connect peaks & floor impacts with dense true gravity parabolas so velocity is ALWAYS fastest
+        //    going INTO and REBOUNDING OUT of every floor bounce, and smooth/weightless (v=0) at each arch apex!
+        var cleanedExtrema: [Keyframe1D] = []
+        for idx in extremaIndices {
             let pt = curve[idx]
-            return Keyframe1D(t: pt.t, tMs: pt.t * durationMs, value: pt.value, velocity: pt.velocity)
+            // Snap floor impacts cleanly to 1.00 (for bounce curves where floor = 1.0)
+            let isInteriorFloor = (idx > 0 && idx < curve.count - 1 && pt.value >= 0.78 && pt.value <= 1.05)
+            let snappedVal = isInteriorFloor ? 1.0 : pt.value
+            // Collapse near-duplicate adjacent extrema (< 3% time apart) so we NEVER hold in place at a bounce!
+            if let prev = cleanedExtrema.last, abs(pt.t - prev.t) < 0.035 {
+                if snappedVal > prev.value {
+                    cleanedExtrema[cleanedExtrema.count - 1] = Keyframe1D(t: pt.t, tMs: pt.t * durationMs, value: snappedVal, velocity: 0)
+                }
+            } else {
+                cleanedExtrema.append(Keyframe1D(t: pt.t, tMs: pt.t * durationMs, value: snappedVal, velocity: 0))
+            }
         }
 
         var parabolicKfs: [Keyframe1D] = []
-        if significantReversals >= 2 && extremaKfs.count >= 3 {
-            // Subdivide each arc between extrema with 3 parabolic intermediate points (ease-in falling, ease-out rising)
-            for seg in 0..<(extremaKfs.count - 1) {
-                let a = extremaKfs[seg]
-                let b = extremaKfs[seg + 1]
-                let rising = b.value < a.value // Note: in drop-bounce, 1.0 = floor, 0.0 = peak!
-                let subSteps = 4
+        let ysAll = curve.map(\.value)
+        let isFloorBounceShape = significantReversals >= 2 && (ysAll.max() ?? 1.0) <= 1.08
+
+        if isFloorBounceShape && cleanedExtrema.count >= 3 {
+            // True gravity parabolas between every peak and floor impact (fastest velocity AT impact, zero hold!)
+            for seg in 0..<(cleanedExtrema.count - 1) {
+                let a = cleanedExtrema[seg]
+                let b = cleanedExtrema[seg + 1]
+                let risingFromFloor = b.value < a.value // 1.0 = floor, smaller = higher arch peak
+                let subSteps = 6
                 for s in 0..<subSteps {
                     let u = Double(s) / Double(subSteps)
-                    // Gravity parabola: ease-out when rising away from floor, ease-in when falling toward floor
-                    let easedU = rising ? (1.0 - (1.0 - u) * (1.0 - u)) : (u * u)
+                    let easedU = risingFromFloor ? (1.0 - (1.0 - u) * (1.0 - u)) : (u * u)
                     let t = a.t + (b.t - a.t) * u
                     let val = a.value + (b.value - a.value) * easedU
                     parabolicKfs.append(Keyframe1D(t: t, tMs: t * durationMs, value: val, velocity: 0))
                 }
             }
-            if let last = extremaKfs.last {
+            if let last = cleanedExtrema.last {
                 parabolicKfs.append(last)
             }
         } else {
+            // Smooth multi-phase keyframe curve (e.g. #26: shoot up -> hover hold -> drop -> settle!)
+            // Preserves exact shape & pauses cleanly without forcing zig-zags or broken springs!
             var keptIndices: Set<Int> = Set(extremaIndices)
-            let rdpIndices = rdp1D(points: curve, start: 0, end: curve.count - 1, epsilon: tolerance)
+            let rdpIndices = rdp1D(points: curve, start: 0, end: curve.count - 1, epsilon: tolerance * 0.85)
             for idx in rdpIndices { keptIndices.insert(idx) }
-            var sortedIndices = keptIndices.sorted()
-            if sortedIndices.count > 14 {
-                let relaxed = rdp1D(points: curve, start: 0, end: curve.count - 1, epsilon: tolerance * 2.0)
-                sortedIndices = Array(Set(relaxed + extremaIndices)).sorted()
-            }
-            parabolicKfs = sortedIndices.map { idx -> Keyframe1D in
+            let sortedIndices = keptIndices.sorted()
+            let baseKfs = sortedIndices.map { idx -> Keyframe1D in
                 let pt = curve[idx]
                 return Keyframe1D(t: pt.t, tMs: pt.t * durationMs, value: pt.value, velocity: pt.velocity)
+            }
+            // Smoothstep-blend each segment so transitions between holds/moves are silky C1 smooth
+            for seg in 0..<(baseKfs.count - 1) {
+                let a = baseKfs[seg]
+                let b = baseKfs[seg + 1]
+                let subSteps = 4
+                for s in 0..<subSteps {
+                    let u = Double(s) / Double(subSteps)
+                    let smoothU = u * u * (3.0 - 2.0 * u)
+                    let t = a.t + (b.t - a.t) * u
+                    let val = a.value + (b.value - a.value) * smoothU
+                    parabolicKfs.append(Keyframe1D(t: t, tMs: t * durationMs, value: val, velocity: 0))
+                }
+            }
+            if let last = baseKfs.last {
+                parabolicKfs.append(last)
             }
         }
 
@@ -699,8 +729,8 @@ public enum CurveFitters {
             ))
         }
 
-        // Step 1: Detect sharp V-bounce cusps (turning angle > 95 deg) so bounce impacts stay crisp & pinned,
-        // AND detect dramatic velocity-minimum hover pauses so fast-shoot -> pause -> fast-drop rhythm is preserved!
+        // Step 1: Detect ONLY TRUE high-velocity sharp bounce cusps (NEVER split smooth slow turns/pauses like #24 & #25!).
+        // Physical law: a real bounce cusp has BOTH an ultra-tight sharp angle (>= 125 deg) AND FAST velocity right into impact!
         let dtSec = max(1e-4, (durationMs / 1000.0) / Double(sampleCount - 1))
         var rawSpeeds = [Double](repeating: 0, count: sampleCount)
         for i in 0..<sampleCount {
@@ -710,46 +740,36 @@ public enum CurveFitters {
         }
         let peakRawSpeed = max(0.1, rawSpeeds.max() ?? 1.0)
 
-        var pinnedSet: Set<Int> = [0, sampleCount - 1]
+        var cuspSet: Set<Int> = [0, sampleCount - 1]
         var cuspIndices: [Int] = []
-        let look = 3
-        for i in look..<(sampleCount - look) {
+        let look = 2
+        for i in (look + 1)..<(sampleCount - look - 1) {
             let v1x = rawPoints[i].x - rawPoints[i - look].x
             let v1y = rawPoints[i].y - rawPoints[i - look].y
             let v2x = rawPoints[i + look].x - rawPoints[i].x
             let v2y = rawPoints[i + look].y - rawPoints[i].y
             let l1 = hypot(v1x, v1y)
             let l2 = hypot(v2x, v2y)
-            if l1 > 0.02 && l2 > 0.02 {
+            if l1 > 0.025 && l2 > 0.025 {
                 let cosA = max(-1.0, min(1.0, (v1x * v2x + v1y * v2y) / (l1 * l2)))
                 let turnDeg = acos(cosA) * 180.0 / Double.pi
-                if turnDeg >= 92.0 {
-                    // Local maximum sharpness within window
-                    if cuspIndices.last.map({ i - $0 > 5 }) ?? true {
+                let incomingSpeed = max(rawSpeeds[i - 1], rawSpeeds[i - 2])
+                let outgoingSpeed = max(rawSpeeds[i + 1], rawSpeeds[i + 2])
+                // Real bounce: razor-sharp reversal (>= 125 deg) AND fast speed into & out of impact (no slow hover!)
+                if turnDeg >= 125.0 && incomingSpeed >= peakRawSpeed * 0.38 && outgoingSpeed >= peakRawSpeed * 0.35 {
+                    if cuspIndices.last.map({ i - $0 > 6 }) ?? true {
                         cuspIndices.append(i)
-                        pinnedSet.insert(i)
+                        cuspSet.insert(i)
                     }
                 }
             }
         }
 
-        // Also pin velocity-minimum hover pauses (speed < 18% of peak surrounded by fast motion)
-        var lastPause = -10
-        for i in 4..<(sampleCount - 4) {
-            if rawSpeeds[i] < peakRawSpeed * 0.18 && i - lastPause > 8 {
-                let beforeFast = rawSpeeds[max(0, i - 4)...(i - 1)].max() ?? 0
-                let afterFast = rawSpeeds[(i + 1)...min(sampleCount - 1, i + 4)].max() ?? 0
-                if beforeFast > peakRawSpeed * 0.35 && afterFast > peakRawSpeed * 0.35 {
-                    pinnedSet.insert(i)
-                    lastPause = i
-                }
-            }
-        }
+        let segmentBounds = cuspSet.sorted()
 
-        let segmentBounds = pinnedSet.sorted()
-
-        // Step 2: Fit each segment between pinned cusps/pauses with a graceful C2 cubic Catmull-Rom spatial spline
-        // AND segment-specific tangential timing (preserving dramatic pauses & ensuring silky smooth rests!)
+        // Step 2: Fit each continuous spatial arc between real bounce cusps with a graceful C2 cubic Catmull-Rom spline,
+        // while PRESERVING the user's actual multi-phase timing (fast shoots + hover pauses like #25!) with only gentle
+        // noise filtering and smooth start/stop easing at the endpoints!
         var smoothX = rawPoints.map(\.x)
         var smoothY = rawPoints.map(\.y)
 
@@ -759,7 +779,6 @@ public enum CurveFitters {
             let segLen = b - a
             guard segLen >= 3 else { continue }
 
-            // Compute cumulative arc length along this segment (separating SPACE from TIME!)
             var cumArc = [Double](repeating: 0, count: segLen + 1)
             for k in 1...segLen {
                 let p0 = rawPoints[a + k - 1]
@@ -768,8 +787,8 @@ public enum CurveFitters {
             }
             let totalSegArc = max(1e-5, cumArc.last ?? 1e-5)
 
-            // Sample 4..7 clean evenly-spaced spatial knots by arc-length -> eliminates hand wobble while keeping full sweeping arcs!
-            let knotCount = max(4, min(8, Int(round(totalSegArc / 0.16)) + 3))
+            // Clean spatial knots by arc-length -> full, sweeping, zero-wobble C2 geometry
+            let knotCount = max(5, min(10, Int(round(totalSegArc / 0.14)) + 3))
             var knotX: [Double] = []
             var knotY: [Double] = []
             for k in 0..<knotCount {
@@ -778,7 +797,6 @@ public enum CurveFitters {
                 knotX.append(pos.x)
                 knotY.append(pos.y)
             }
-            // Gentle interior knot relaxation (1 pass) for fuller, Illustrator-smooth curvature without shrinking endpoints
             if knotCount >= 4 {
                 var rx = knotX, ry = knotY
                 for k in 1..<(knotCount - 1) {
@@ -789,17 +807,37 @@ public enum CurveFitters {
                 knotY = ry
             }
 
-            // Fit clean tangential easing to THIS segment's arc-length progress s(u) so pauses stay crisp & rests glide gracefully!
-            let segTimes = (0...segLen).map { Double($0) / Double(segLen) }
-            let segProgress = cumArc.map { $0 / totalSegArc }
-            let segCurvePts = SignalProcessor.resample1D(timesNorm: segTimes, values: segProgress, count: 32)
-            let segBezier = fitBezier(to: segCurvePts)
+            // Preserve user's real velocity profile (including dramatic pauses like #25!) with gentle 2-pass monotonic smoothing
+            var sProg = cumArc.map { $0 / totalSegArc }
+            for _ in 0..<2 {
+                var nextS = sProg
+                for k in 1..<segLen {
+                    nextS[k] = 0.20 * sProg[k - 1] + 0.60 * sProg[k] + 0.20 * sProg[k + 1]
+                }
+                sProg = nextS
+            }
+            // Enforce monotonic non-decreasing progress + graceful smooth landing into endpoints
+            for k in 1...segLen {
+                if sProg[k] < sProg[k - 1] { sProg[k] = sProg[k - 1] }
+            }
+            sProg[0] = 0.0
+            sProg[segLen] = 1.0
 
-            // Evaluate smooth Catmull-Rom spline at the segment's tangential eased progress!
+            // Apply gentle tangential settle on the final 10% if resting slowly (only at true end of gesture, not into a bounce cusp!)
+            let endsAtGestureEnd = (b == sampleCount - 1)
             for k in 0...segLen {
-                let u = Double(k) / Double(segLen)
-                let easedS = max(0.0, min(1.0, CurveMath.evalCubicBezier(x: u, x1: segBezier.x1, y1: segBezier.y1, x2: segBezier.x2, y2: segBezier.y2)))
-                let pt = evalCatmullRom2D(xs: knotX, ys: knotY, s: easedS)
+                var s = sProg[k]
+                if endsAtGestureEnd {
+                    let u = Double(k) / Double(segLen)
+                    if u > 0.88 {
+                        let f = (u - 0.88) / 0.12
+                        let easeTail = 1.0 - (1.0 - f) * (1.0 - f)
+                        let baseAt88 = sProg[Int(Double(segLen) * 0.88)]
+                        let smoothTarget = baseAt88 + (1.0 - baseAt88) * easeTail
+                        s = 0.5 * s + 0.5 * smoothTarget
+                    }
+                }
+                let pt = evalCatmullRom2D(xs: knotX, ys: knotY, s: s)
                 smoothX[a + k] = pt.x
                 smoothY[a + k] = pt.y
             }
@@ -1298,13 +1336,14 @@ public enum MotionAnalyzer {
             detectedKind = .path
             recommendedModel = .keyframes
             autoContext = .path
-        } else if overshootPct >= 4.5 && (bounceFit.bounceCount <= 2 || springFit.rSquared >= 0.72 || (overshootPct >= 12.0 && springFit.dampingRatio < 0.75)) {
-            // Physical overshoot spring (including multi-oscillation vertical damped springs like #01!)
+        } else if overshootPct >= 4.5 && springFit.rSquared >= 0.80 {
+            // Only classify as a single analytical Spring when the spring ODE actually fits the gesture cleanly (R2 >= 0.80)!
+            // Multi-phase overshoot-with-hold gestures like #26 fall through to smooth multi-segment keyframes so their exact shape is preserved!
             detectedKind = .spring
             recommendedModel = .spring
             autoContext = .sheet
-        } else if bounceFit.bounceCount >= 2 {
-            // Floor bounce (0 -> 1 -> 0.65 -> 1) or multi-reversal bounce keyframes
+        } else if bounceFit.bounceCount >= 2 || overshootPct >= 4.5 {
+            // Floor bounce (gravity parabolas) OR multi-phase overshoot/hold keyframe curve (#26!)
             detectedKind = .bounce
             recommendedModel = .bounce
             autoContext = .card
@@ -1479,12 +1518,18 @@ public enum MotionAnalyzer {
                 let ux = (peakSample.x - first.x) / maxExcursion
                 let uy = (peakSample.y - first.y) / maxExcursion
                 let rawProj = samples.map { ($0.x - first.x) * ux + ($0.y - first.y) * uy }
-                // Settle level = average of final 15% of frames
                 let tailCount = max(2, rawProj.count / 7)
                 let settleProj = rawProj.suffix(tailCount).reduce(0, +) / Double(tailCount)
-                // If settle is meaningfully past start, target = settleProj (capped so overshoot <= 1.85); else 0.72 * peak
-                let denom = max(maxExcursion * 0.55, min(maxExcursion * 0.95, settleProj))
-                values = rawProj.map { $0 / max(0.01, denom) }
+                // Always normalize so end settle target = 1.00 (never leave a damped spring settled at 0.55!).
+                // Compress ONLY extreme overshoot above 1.0 softly if settle was close to start.
+                if settleProj > maxExcursion * 0.12 {
+                    let ratio = rawProj.map { $0 / settleProj }
+                    values = ratio.map { v in
+                        v > 1.0 ? (1.0 + 0.55 * log(1.0 + (v - 1.0))) : v
+                    }
+                } else {
+                    values = rawProj.map { $0 / max(0.01, maxExcursion) }
+                }
                 axis = abs(ux) >= abs(uy) ? "x" : "y"
             } else {
                 values = timesNorm

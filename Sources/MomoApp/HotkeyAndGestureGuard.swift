@@ -1,4 +1,5 @@
 import Foundation
+import MomoCore
 import AppKit
 import ApplicationServices
 
@@ -30,34 +31,11 @@ public enum HotkeyChoice: String, Codable, CaseIterable, Sendable, Identifiable 
     }
 
     public static func loadSaved() -> HotkeyChoice {
-        let url = configURL()
-        guard let data = try? Data(contentsOf: url),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-              let raw = dict["hotkey"],
-              let choice = HotkeyChoice(rawValue: raw) else {
-            return .controlTilde
-        }
-        return choice
+        MomoConfig.string(for: "hotkey").flatMap(Self.init(rawValue:)) ?? .controlTilde
     }
 
     public func save() {
-        let url = Self.configURL()
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var dict: [String: String] = [:]
-        if let data = try? Data(contentsOf: url),
-           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
-            dict = existing
-        }
-        dict["hotkey"] = rawValue
-        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]) {
-            try? data.write(to: url, options: .atomic)
-        }
-    }
-
-    private static func configURL() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".momo/config.json")
+        try? MomoConfig.update(["hotkey": rawValue])
     }
 }
 

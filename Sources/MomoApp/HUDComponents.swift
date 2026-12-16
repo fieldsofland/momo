@@ -141,6 +141,7 @@ public struct OrbitMarkView: View {
 // MARK: - HugeIcons Rounded-Stroke Vector Glyphs
 
 public enum HugeIconKind {
+    case settings, back
     case draw      // HugeIcons pencil-edit
     case redo      // HugeIcons rotate-left
     case presets   // HugeIcons preference-horizontal (sliders)
@@ -170,6 +171,26 @@ public struct HugeIcon: View {
             let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
 
             switch kind {
+            case .back:
+                var arrow = Path()
+                arrow.move(to: pt(15.5, 4.5))
+                arrow.addLine(to: pt(8, 12))
+                arrow.addLine(to: pt(15.5, 19.5))
+                ctx.stroke(arrow, with: .foreground, style: style)
+
+            case .settings:
+                var gear = Path()
+                for tooth in 0..<8 {
+                    for (offset, radius) in [(-0.34, 8.0), (-0.19, 10.3), (0.19, 10.3), (0.34, 8.0)] {
+                        let angle = (Double(tooth) + offset) * .pi / 4
+                        let point = pt(12 + radius * cos(angle), 12 + radius * sin(angle))
+                        if gear.isEmpty { gear.move(to: point) } else { gear.addLine(to: point) }
+                    }
+                }
+                gear.closeSubpath()
+                gear.addEllipse(in: CGRect(origin: pt(8.75, 8.75), size: CGSize(width: 6.5 * s, height: 6.5 * s)))
+                ctx.stroke(gear, with: .foreground, style: style)
+
             case .draw:
                 // Clean HugeIcons pencil-edit outline
                 var bodyPath = Path()
@@ -346,23 +367,15 @@ public struct FactMachineCheckShape: Shape {
     }
 }
 
-/// Recessed lower-left duration capsule: shows ONLY clean tabular `ms`, smoothly expands ~20 pt on paste
-/// dispatch to draw the animated FactMachine checkmark, then collapses quietly back to `ms`.
-public struct DurationStatusCapsule: View {
-    public let durationMs: Int
-    public let showCheck: Bool
-    public let checkProgress: Double
-    public let finish: MacBookFinish
+/// Expands beside the tabular duration while the clipboard confirmation is visible.
+struct DurationStatusCapsule: View {
+    let durationMs: Int
+    var label = ""
+    var progress: Double = 0
+    let finish: MacBookFinish
 
-    public init(durationMs: Int, showCheck: Bool, checkProgress: Double, finish: MacBookFinish) {
-        self.durationMs = durationMs
-        self.showCheck = showCheck
-        self.checkProgress = checkProgress
-        self.finish = finish
-    }
-
-    public var body: some View {
-        HStack(spacing: showCheck ? 6 : 0) {
+    var body: some View {
+        HStack(spacing: 7) {
             HStack(spacing: 1.5) {
                 Text("\(max(0, durationMs))")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -372,25 +385,9 @@ public struct DurationStatusCapsule: View {
                     .foregroundStyle(finish.primaryInk.opacity(0.55))
             }
 
-            if showCheck {
-                ZStack {
-                    Circle()
-                        .fill(finish.checkInk.opacity(finish.isLightFinish ? 0.14 : 0.13))
-                        .overlay(
-                            Circle()
-                                .strokeBorder(finish.specularTopHighlight.opacity(0.35), lineWidth: 0.5)
-                        )
-                        .frame(width: 15, height: 15)
-
-                    FactMachineCheckShape()
-                        .trim(from: 0, to: CGFloat(max(0, min(1, checkProgress))))
-                        .stroke(
-                            finish.checkInk,
-                            style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
-                        )
-                        .frame(width: 11, height: 11)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            if !label.isEmpty {
+                CopyFeedbackBadge(label: label, progress: progress, finish: finish)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .leading)))
             }
         }
         .padding(.horizontal, 9)
@@ -415,7 +412,8 @@ public struct DurationStatusCapsule: View {
                     )
             }
         )
-        .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26), value: showCheck)
+        .overlay { if !label.isEmpty { ClipboardSheen(progress: progress) } }
+        .animation(MotionCurves.contentReveal, value: label.isEmpty)
     }
 }
 

@@ -209,8 +209,8 @@ public enum UISnapshotHarness {
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.showConfirmCheck = true
-                state.checkDrawProgress = 1.0
+                state.copyFeedbackLabel = "Pasted"
+                state.copyFeedbackProgress = 1.0
                 state.refineMorphProgress = 1.0
                 state.specimenRevealProgress = 1.0
                 state.replayProgress = 0.42
@@ -227,7 +227,6 @@ public enum UISnapshotHarness {
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.showConfirmCheck = false
                 state.refineMorphProgress = 1.0
                 state.specimenRevealProgress = 1.0
                 state.replayProgress = 0.34
@@ -244,8 +243,6 @@ public enum UISnapshotHarness {
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.showConfirmCheck = false
-                state.checkDrawProgress = 0.0
                 state.refineMorphProgress = 0.60
                 state.specimenRevealProgress = 0.0
                 state.replayProgress = 0.0
@@ -262,8 +259,8 @@ public enum UISnapshotHarness {
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.showConfirmCheck = true
-                state.checkDrawProgress = 1.0
+                state.copyFeedbackLabel = "Pasted"
+                state.copyFeedbackProgress = 1.0
                 state.refineMorphProgress = 1.0
                 state.specimenRevealProgress = 1.0
                 state.replayProgress = 0.65
@@ -280,7 +277,6 @@ public enum UISnapshotHarness {
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true
-                state.showConfirmCheck = false
                 state.refineMorphProgress = 1.0
                 state.specimenRevealProgress = 1.0
                 state.replayProgress = 0.52
@@ -318,8 +314,8 @@ public enum UISnapshotHarness {
                 if let tk = demoTake {
                     state.phase = .confirmed
                     state.didAutoPaste = true
-                    state.showConfirmCheck = (fin == .silver)
-                    state.checkDrawProgress = 1.0
+                    state.copyFeedbackLabel = fin == .silver ? "Pasted" : ""
+                    state.copyFeedbackProgress = 1.0
                     state.refineMorphProgress = 0.60
                     state.specimenRevealProgress = 0.0
                     state.replayProgress = 0.0
@@ -328,6 +324,35 @@ public enum UISnapshotHarness {
                     state.phase = .armed
                 }
             }
+        }
+
+        captureState(
+            filename: "18_settings_panel.png",
+            title: "Settings",
+            subtitle: "Copy Only with the Prompt Chip format"
+        ) { state in
+            state.phase = .settings
+            state.preferences = MomoPreferences(deliveryMode: .copyOnly)
+            state.hotkeyChoice = .controlTilde
+            state.isAccessibilityGranted = true
+        }
+
+        let sample = analyzeCapture(id: "mp_dekpba")
+        captureState(
+            filename: "19_copied_animation.png",
+            title: "Copied",
+            subtitle: "Clipboard check and sparks at 58% progress"
+        ) { state in
+            let analysis = sample?.analysis ?? PresetStore.builtInPresets[0].toAnalysis()
+            state.phase = .confirmed
+            state.preferences = MomoPreferences(deliveryMode: .copyOnly)
+            state.lastTake = RecordedTake(id: analysis.id, index: 1, frames: sample?.frames ?? [],
+                                          analysis: analysis, isPreset: sample == nil)
+            state.refineMorphProgress = 1
+            state.specimenRevealProgress = 1
+            state.replayProgress = 0.42
+            state.copyFeedbackLabel = "Copied"
+            state.copyFeedbackProgress = 0.58
         }
 
         return results

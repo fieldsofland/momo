@@ -97,7 +97,8 @@ public final class HUDController: NSObject {
     private let hotkeyGuard = HotkeyAndGestureGuard()
     private let springSnapper = WindowSpringSnapper()
 
-    private let panelSize = CGSize(width: 416, height: 348)
+    private let panelSize = CGSize(width: 416, height: 372)
+    private let clipboard = ClipboardDelivery()
     private let shadowInset: CGFloat = 28
     private let edgePadding: CGFloat = 20
 
@@ -143,6 +144,7 @@ public final class HUDController: NSObject {
             backing: .buffered,
             defer: false
         )
+        panel.becomesKeyOnlyIfNeeded = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -167,7 +169,7 @@ public final class HUDController: NSObject {
         // Allow dragging the pill or menu smoothly along screen edges (don't fight trackpad pointer drags while armed/recording)
         hosting.canStartWindowDrag = { [weak self] in
             guard let self else { return false }
-            return self.state.phase == .standby || self.state.phase == .menu
+            return self.state.phase == .standby || self.state.phase == .menu || self.state.phase == .settings
         }
 
         hosting.onDragMoved = { [weak self] nextOrigin in
@@ -236,8 +238,10 @@ public final class HUDController: NSObject {
             self?.hotkeyGuard.setHotkey(choice)
         }
 
-        state.onPasteJSONIntoActiveApp = { [weak self] analysis, collapseAfter in
-            self?.pasteCompactJSONIntoActiveTextBox(analysis, collapseAfter: collapseAfter) ?? false
+        state.onDeliverOutput = { [weak self] analysis, mode in
+            guard let self else { return nil }
+            let text = self.state.preferences.formattedOutput(for: analysis)
+            return self.clipboard.deliver(text, mode: mode, previousApp: self.previousApp)
         }
 
         hotkeyGuard.onEvent = { [weak self] event in
@@ -252,15 +256,13 @@ public final class HUDController: NSObject {
                 case .pushToTalkUp:
                     self.state.endPushToTalk()
                 case .openMenu:
-                    if self.state.phase == .menu {
+                    if self.state.phase == .menu || self.state.phase == .settings {
                         self.state.enterStandby()
                     } else {
                         self.captureFrontmostAppIfExternal()
                         self.followActiveScreenIfNeeded(forceImmediate: true)
                         self.panel?.orderFrontRegardless()
                         self.state.openMenu()
-                        self.panel?.makeKey()
-                        NSApp.activate(ignoringOtherApps: true)
                     }
                 case .lockEngaged:
                     self.captureFrontmostAppIfExternal()
@@ -528,46 +530,5 @@ public final class HUDController: NSObject {
             return
         }
         previousApp = front
-    }
-
-    private func pasteCompactJSONIntoActiveTextBox(_ analysis: MotionAnalysis, collapseAfter: Bool) -> Bool {
-        _ = collapseAfter
-        // Clean, readable single-line motion chip (never wrecks prompts!) with full take ID for MCP `get_take`
-        let chipText = analysis.promptReference
-        let pb = NSPasteboard.general
-        let savedClipboard = pb.string(forType: .string)
-
-        pb.clearContents()
-        pb.setString(chipText, forType: .string)
-
-        guard HotkeyAndGestureGuard.isAccessibilityGranted else {
-            return false
-        }
-
-        if NSApp.isActive, let targetApp = previousApp {
-            targetApp.activate(options: [])
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-            let src = CGEventSource(stateID: .hidSystemState)
-            let vKey: CGKeyCode = 9
-            if let down = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: true),
-               let up = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: false) {
-                down.flags = .maskCommand
-                up.flags = .maskCommand
-                down.post(tap: .cghidEventTap)
-                up.post(tap: .cghidEventTap)
-            }
-
-            if let previousText = savedClipboard {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
-                    if pb.string(forType: .string) == chipText {
-                        pb.clearContents()
-                        pb.setString(previousText, forType: .string)
-                    }
-                }
-            }
-        }
-        return true
     }
 }

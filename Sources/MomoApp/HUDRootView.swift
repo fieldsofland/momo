@@ -38,6 +38,10 @@ public struct HUDRootView: View {
                         presetsMenuContent(finish: finish)
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: state.anchor.scaleAnchor)))
 
+                    case .settings:
+                        SettingsView(state: state)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: state.anchor.scaleAnchor)))
+
                     case .armed, .recording, .confirmed:
                         trackpadCaptureContent(finish: finish)
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: state.anchor.scaleAnchor)))
@@ -70,6 +74,24 @@ public struct HUDRootView: View {
     // MARK: - 1. Orbit Standby Corner Pill
 
     private func standbyPillContent(finish: MacBookFinish) -> some View {
+        Group {
+            if state.copyFeedbackLabel.isEmpty {
+                standbyActions(finish: finish)
+            } else {
+                CopyFeedbackBadge(label: state.copyFeedbackLabel, progress: state.copyFeedbackProgress, finish: finish)
+                    .transition(.opacity)
+            }
+        }
+        .animation(MotionCurves.contentReveal, value: state.copyFeedbackLabel.isEmpty)
+        .padding(.horizontal, 11)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Capsule())
+        .onTapGesture {
+            state.armForNewTake(requireCleanRelease: true)
+        }
+    }
+
+    private func standbyActions(finish: MacBookFinish) -> some View {
         HStack(spacing: 7) {
             OrbitMarkView(finish: finish, size: 15.5, monochrome: false)
 
@@ -100,12 +122,6 @@ public struct HUDRootView: View {
                 .buttonStyle(TactilePressStyle())
                 .help("Motion Presets")
             }
-        }
-        .padding(.horizontal, 11)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Capsule())
-        .onTapGesture {
-            state.armForNewTake(requireCleanRelease: true)
         }
     }
 
@@ -151,19 +167,13 @@ public struct HUDRootView: View {
 
                 // Bottom bar: Recessed Duration Capsule (left) + Real Tactile macOS Keycaps (right)
                 HStack(spacing: 6) {
-                    if state.phase == .recording {
+                    if state.phase == .recording || state.phase == .confirmed {
+                        let duration = state.phase == .recording ? state.liveElapsedMs
+                            : (state.currentAnalysis?.timing.scaledDurationMs ?? state.liveElapsedMs)
                         DurationStatusCapsule(
-                            durationMs: Int(round(state.liveElapsedMs)),
-                            showCheck: false,
-                            checkProgress: 0,
-                            finish: finish
-                        )
-                    } else if state.phase == .confirmed {
-                        let durMs = Int(round(state.currentAnalysis?.timing.scaledDurationMs ?? state.liveElapsedMs))
-                        DurationStatusCapsule(
-                            durationMs: durMs,
-                            showCheck: state.showConfirmCheck,
-                            checkProgress: state.checkDrawProgress,
+                            durationMs: Int(round(duration)),
+                            label: state.copyFeedbackLabel,
+                            progress: state.copyFeedbackProgress,
                             finish: finish
                         )
                     } else if state.phase == .armed {
@@ -246,6 +256,13 @@ public struct HUDRootView: View {
                 }
                 .buttonStyle(MotionKeycapStyle(finish: finish, prominent: true))
 
+                Button(action: state.openSettings) {
+                    HugeIcon(.settings, size: 14, lineWidth: 1.25)
+                }
+                .buttonStyle(MotionKeycapStyle(finish: finish, compact: true))
+                .help("Settings")
+                .accessibilityLabel("Settings")
+
                 Button {
                     state.enterStandby()
                 } label: {
@@ -264,7 +281,8 @@ public struct HUDRootView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 1) {
                         ForEach(state.presets) { preset in
-                            let isHovered = (state.hoveredPresetId == preset.id)
+                            let isCopied = state.copiedPresetId == preset.id
+                            let isHovered = isCopied || state.hoveredPresetId == preset.id
                             Button {
                                 state.pickAndPastePreset(preset)
                             } label: {
@@ -273,22 +291,28 @@ public struct HUDRootView: View {
                                         .frame(width: 24, height: 14)
 
                                     Text(preset.name)
+                                        .lineLimit(1)
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(finish.primaryInk)
 
                                     Spacer()
 
-                                    HStack(spacing: 1.5) {
-                                        Text("\(Int(round(preset.durationMs)))")
-                                            .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                                        Text("ms")
-                                            .font(.system(size: 10, weight: .regular))
-                                            .opacity(0.75)
+                                    if isCopied {
+                                        CopyFeedbackBadge(label: state.copyFeedbackLabel, progress: state.copyFeedbackProgress, finish: finish)
+                                    } else {
+                                        HStack(spacing: 1.5) {
+                                            Text("\(Int(round(preset.durationMs)))")
+                                                .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+                                            Text("ms")
+                                                .font(.system(size: 10, weight: .regular))
+                                                .opacity(0.75)
+                                        }
+                                        .foregroundStyle(finish.secondaryInk)
                                     }
-                                    .foregroundStyle(finish.secondaryInk)
                                 }
                                 .padding(.horizontal, 9)
                                 .frame(height: 30)
+                                .animation(MotionCurves.contentReveal, value: isCopied)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                                         .fill(isHovered ? finish.rowHoverFill : Color.clear)
@@ -342,45 +366,17 @@ public struct HUDRootView: View {
 
             // Machined hardware footer: 5 anodized finish samples (concentric ring on selected) + hotkey selector
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    ForEach(MacBookFinish.allCases) { f in
-                        let selected = (state.finish == f)
-                        Button {
-                            withAnimation(MotionCurves.hoverSpring) {
-                                state.selectFinish(f)
-                            }
-                        } label: {
-                            ZStack {
-                                if selected {
-                                    Circle()
-                                        .strokeBorder(finish.primaryInk.opacity(0.65), lineWidth: 1.0)
-                                        .frame(width: 15, height: 15)
-                                }
-                                Circle()
-                                    .fill(f.swatchColor)
-                                    .frame(width: 10.5, height: 10.5)
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(
-                                                Color.white.opacity(f.isLightFinish ? 0.55 : 0.22),
-                                                lineWidth: 0.6
-                                            )
-                                    )
-                            }
-                            .frame(width: 15, height: 15)
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .help(f.displayTitle)
-                    }
-                }
+                FinishSwatches(state: state, compact: true)
 
                 Spacer()
 
                 if !state.isAccessibilityGranted {
-                    Button("Auto-Paste") {
+                    Button("Grant") {
                         HotkeyAndGestureGuard.openAccessibilitySettings()
                     }
                     .buttonStyle(TactilePressStyle())
+                    .help("Grant Accessibility Access")
+                    .accessibilityLabel("Grant Accessibility Access")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(finish.accentColor)
                 }

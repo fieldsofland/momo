@@ -330,6 +330,33 @@ public enum UISnapshotHarness {
             }
         }
 
+        // 16. Curve Editor: Easing with an overshooting handle mid-drag
+        captureState(
+            filename: "16_editor_easing.png",
+            title: "Curve Editor: Easing",
+            subtitle: "Draggable control points, exact numeric fields, and live preview rail (356 x 336 pt)"
+        ) { state in
+            state.phase = .editor
+            state.editor.configureForSnapshot(
+                .easing(name: "Sheet Overshoot", points: BezierControlPoints(x1: 0.34, y1: 1.42, x2: 0.64, y2: 1), durationMs: 420),
+                progress: 0.30,
+                activeHandle: .p1
+            )
+        }
+
+        // 17. Curve Editor: Spring response with settle time
+        captureState(
+            filename: "17_editor_spring.png",
+            title: "Curve Editor: Spring",
+            subtitle: "Damped oscillator response, four tactile channels, and computed settle time"
+        ) { state in
+            state.phase = .editor
+            state.editor.configureForSnapshot(
+                .spring(name: "Modal Spring", physics: SpringPhysics(stiffness: 320, damping: 16)),
+                progress: 0.26
+            )
+        }
+
         return results
     }
 }

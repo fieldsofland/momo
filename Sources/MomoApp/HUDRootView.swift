@@ -38,6 +38,10 @@ public struct HUDRootView: View {
                         presetsMenuContent(finish: finish)
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: state.anchor.scaleAnchor)))
 
+                    case .editor:
+                        CurveEditorView(state: state, model: state.editor)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: state.anchor.scaleAnchor)))
+
                     case .armed, .recording, .confirmed:
                         trackpadCaptureContent(finish: finish)
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: state.anchor.scaleAnchor)))
@@ -247,6 +251,15 @@ public struct HUDRootView: View {
                 .buttonStyle(MotionKeycapStyle(finish: finish, prominent: true))
 
                 Button {
+                    state.openEditor()
+                } label: {
+                    HugeIcon(.plus, size: 10.5, lineWidth: 2.0)
+                }
+                .buttonStyle(MotionKeycapStyle(finish: finish, compact: true))
+                .help("New Easing or Spring")
+                .accessibilityLabel("New Easing or Spring")
+
+                Button {
                     state.enterStandby()
                 } label: {
                     HugeIcon(.collapse, size: 10.5, lineWidth: 2.0)
@@ -261,10 +274,12 @@ public struct HUDRootView: View {
             ZStack {
                 EtchedGlassSurface(finish: finish, cornerRadius: 12)
 
+                ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 1) {
                         ForEach(state.presets) { preset in
                             let isHovered = (state.hoveredPresetId == preset.id)
+                            let showsEdit = isHovered && !preset.isBuiltIn
                             Button {
                                 state.pickAndPastePreset(preset)
                             } label: {
@@ -274,6 +289,7 @@ public struct HUDRootView: View {
 
                                     Text(preset.name)
                                         .font(.system(size: 11.5, weight: .medium))
+                                        .lineLimit(1)
                                         .foregroundStyle(finish.primaryInk)
 
                                     Spacer()
@@ -286,6 +302,7 @@ public struct HUDRootView: View {
                                             .opacity(0.75)
                                     }
                                     .foregroundStyle(finish.secondaryInk)
+                                    .padding(.trailing, showsEdit ? 23 : 0)
                                 }
                                 .padding(.horizontal, 9)
                                 .frame(height: 30)
@@ -303,11 +320,32 @@ public struct HUDRootView: View {
                                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                             .buttonStyle(.plain)
+                            .overlay(alignment: .trailing) {
+                                if showsEdit {
+                                    Button {
+                                        state.openEditor(preset)
+                                    } label: {
+                                        HugeIcon(.draw, size: 11.5, lineWidth: 1.65)
+                                            .foregroundStyle(finish.primaryInk.opacity(0.86))
+                                            .frame(width: 26, height: 28)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(TactilePressStyle())
+                                    .help("Edit Preset")
+                                    .accessibilityLabel("Edit \(preset.name)")
+                                    .padding(.trailing, 3)
+                                    .transition(.opacity)
+                                }
+                            }
+                            .animation(MotionCurves.hoverSpring, value: showsEdit)
                             .onHover { inside in
                                 state.hoveredPresetId = inside ? preset.id : (state.hoveredPresetId == preset.id ? nil : state.hoveredPresetId)
                             }
                             .contextMenu {
                                 if !preset.isBuiltIn {
+                                    Button("Edit Preset") {
+                                        state.openEditor(preset)
+                                    }
                                     Button("Remove Preset", role: .destructive) {
                                         state.deleteUserPreset(preset)
                                     }
@@ -336,6 +374,11 @@ public struct HUDRootView: View {
                         }
                     }
                     .padding(5)
+                }
+                .onAppear {
+                    // Returning from the editor: bring the saved preset into view
+                    if let saved = state.activePresetId { proxy.scrollTo(saved) }
+                }
                 }
             }
             .padding(.horizontal, 7)

@@ -97,7 +97,7 @@ public final class HUDController: NSObject {
     private let hotkeyGuard = HotkeyAndGestureGuard()
     private let springSnapper = WindowSpringSnapper()
 
-    private let panelSize = CGSize(width: 416, height: 348)
+    private let panelSize = CGSize(width: 416, height: 404)
     private let shadowInset: CGFloat = 28
     private let edgePadding: CGFloat = 20
 
@@ -105,6 +105,7 @@ public final class HUDController: NSObject {
     private var hostingView: PassthroughHostingView<HUDRootView>?
     private var localKeyMonitor: Any?
     private var stateCancellable: AnyCancellable?
+    private var editorCancellable: AnyCancellable?
     private var accessCheckTimer: Timer?
     private var screenFollowTimer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -280,6 +281,18 @@ public final class HUDController: NSObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _ in
                 self?.updateHUDHitRectForGestureGuard()
+            }
+
+        // The editor has text fields, so the panel has to become key for typing to land in them
+        editorCancellable = state.$phase
+            .removeDuplicates()
+            .filter { $0 == .editor }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.captureFrontmostAppIfExternal()
+                self.panel?.makeKey()
+                NSApp.activate(ignoringOtherApps: true)
             }
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -492,7 +505,50 @@ public final class HUDController: NSObject {
         hotkeyGuard.updateHUDWindowFrame(screenRect)
     }
 
+    /// Keys while the curve editor is open. Text fields receive everything except Escape.
+    private func handleEditorKey(_ event: NSEvent) -> Bool {
+        if event.keyCode == 53 { // Escape
+            state.closeEditor()
+            return true
+        }
+        let isTyping = panel?.firstResponder is NSTextView
+
+        if event.modifierFlags.contains(.command) {
+            // An accessory app has no Edit menu, so nothing else routes the standard editing shortcuts
+            let action: Selector
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "v": action = #selector(NSText.paste(_:))
+            case "c": action = #selector(NSText.copy(_:))
+            case "x": action = #selector(NSText.cut(_:))
+            case "a": action = #selector(NSText.selectAll(_:))
+            default: return false
+            }
+            if isTyping {
+                return NSApp.sendAction(action, to: nil, from: nil)
+            }
+            if action == #selector(NSText.paste(_:)), let text = NSPasteboard.general.string(forType: .string) {
+                return state.editor.applyPastedCurve(text)
+            }
+            return false
+        }
+        if isTyping { return false }
+
+        switch event.keyCode {
+        case 36, 76: // Return
+            state.saveEditor()
+            return true
+        case 49: // Space
+            state.editor.replay()
+            return true
+        default:
+            return false
+        }
+    }
+
     private func handleLocalKey(_ event: NSEvent) -> Bool {
+        if state.phase == .editor {
+            return handleEditorKey(event)
+        }
         switch event.keyCode {
         case 53: // Escape
             state.handleEscape()

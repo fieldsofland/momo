@@ -146,6 +146,7 @@ public enum HugeIconKind {
     case presets   // HugeIcons preference-horizontal (sliders)
     case collapse  // HugeIcons minus-sign
     case plus      // HugeIcons plus-sign
+    case loop      // HugeIcons repeat
 }
 
 public struct HugeIcon: View {
@@ -233,6 +234,26 @@ public struct HugeIcon: View {
                 p.move(to: pt(5.0, 12.0))
                 p.addLine(to: pt(19.0, 12.0))
                 ctx.stroke(p, with: .foreground, style: style)
+
+            case .loop:
+                // Two opposing arrows around a rounded track
+                var top = Path()
+                top.move(to: pt(4.0, 11.5))
+                top.addCurve(to: pt(9.0, 6.5), control1: pt(4.0, 8.7), control2: pt(6.2, 6.5))
+                top.addLine(to: pt(20.0, 6.5))
+                top.move(to: pt(16.8, 3.2))
+                top.addLine(to: pt(20.0, 6.5))
+                top.addLine(to: pt(16.8, 9.8))
+                ctx.stroke(top, with: .foreground, style: style)
+
+                var bottom = Path()
+                bottom.move(to: pt(20.0, 12.5))
+                bottom.addCurve(to: pt(15.0, 17.5), control1: pt(20.0, 15.3), control2: pt(17.8, 17.5))
+                bottom.addLine(to: pt(4.0, 17.5))
+                bottom.move(to: pt(7.2, 14.2))
+                bottom.addLine(to: pt(4.0, 17.5))
+                bottom.addLine(to: pt(7.2, 20.8))
+                ctx.stroke(bottom, with: .foreground, style: style)
             }
         }
         .frame(width: size, height: size)

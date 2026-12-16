@@ -156,7 +156,7 @@ public struct BezierFit: Codable, Sendable, Equatable {
     public let rSquared: Double
     public let css: String
 
-    public init(x1: Double, y1: Double, x2: Double, y2: Double, family: String = "Ease Out", rmse: Double, rSquared: Double) {
+    public init(x1: Double, y1: Double, x2: Double, y2: Double, family: String = "Ease Out", rmse: Double, rSquared: Double, css: String? = nil) {
         self.x1 = x1
         self.y1 = y1
         self.x2 = x2
@@ -164,7 +164,7 @@ public struct BezierFit: Codable, Sendable, Equatable {
         self.family = family
         self.rmse = rmse
         self.rSquared = rSquared
-        self.css = String(format: "cubic-bezier(%.2f, %.2f, %.2f, %.2f)", x1, y1, x2, y2)
+        self.css = css ?? String(format: "cubic-bezier(%.2f, %.2f, %.2f, %.2f)", x1, y1, x2, y2)
     }
 }
 

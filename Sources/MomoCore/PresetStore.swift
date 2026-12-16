@@ -9,6 +9,9 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
     public let bezier: BezierFit?
     public let spring: SpringFit?
     public let isBuiltIn: Bool
+    /// Where an imported preset came from (file path, token name, or repository).
+    public let source: String?
+    public let notes: String?
 
     public init(
         id: String,
@@ -18,7 +21,9 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
         durationMs: Double,
         bezier: BezierFit? = nil,
         spring: SpringFit? = nil,
-        isBuiltIn: Bool = false
+        isBuiltIn: Bool = false,
+        source: String? = nil,
+        notes: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -28,6 +33,24 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
         self.bezier = bezier
         self.spring = spring
         self.isBuiltIn = isBuiltIn
+        self.source = source
+        self.notes = notes
+    }
+
+    /// Copy for storage. Metadata left out of an update falls back to what was already saved.
+    fileprivate func stored(id: String, replacing old: MotionPreset? = nil) -> MotionPreset {
+        MotionPreset(
+            id: id,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            family: family,
+            model: model,
+            durationMs: durationMs,
+            bezier: bezier,
+            spring: spring,
+            isBuiltIn: false,
+            source: source ?? old?.source,
+            notes: notes ?? old?.notes
+        )
     }
 
     /// Convert preset into a full MotionAnalysis so it previews, graphs, and pastes JSON identically to a captured take.
@@ -46,7 +69,9 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
             rSquared: 1.0
         )
 
-        let steps = 64
+        // Stiff, lightly damped springs oscillate many times before settling: keep at least 16 samples per cycle
+        let cycles = model == .spring ? durSec / max(0.01, SpringPhysics(sFit).response) : 0
+        let steps = max(64, min(320, Int(cycles * 16.0) + 1))
         var points: [CurvePoint] = []
         points.reserveCapacity(steps)
         var vals = [Double](repeating: 0, count: steps)
@@ -72,7 +97,11 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
             points.append(CurvePoint(t: t, value: vals[i], velocity: vel))
         }
 
-        let bounceFit = CurveFitters.fitBounceAndKeyframes(to: points, durationMs: durationMs)
+        // The capture fitter snaps near-target extrema to a floor, which would flatten real spring overshoot,
+        // so spring presets build keyframes straight from the analytic response.
+        let bounceFit = model == .spring
+            ? Self.springKeyframes(from: points, durationMs: durationMs)
+            : CurveFitters.fitBounceAndKeyframes(to: points, durationMs: durationMs)
         let timing = TimingSummary(
             durationMs: durationMs,
             rawDurationMs: durationMs,
@@ -107,7 +136,7 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
             peakVelocityAt: peakAt,
             frontLoaded: peakAt < 0.42,
             overshootPercent: overshootPct,
-            undershootPercent: 0,
+            undershootPercent: max(0.0, -(vals.min() ?? 0.0) * 100.0),
             reversalCount: bounceFit.bounceCount,
             settleTimeMs: durationMs,
             primaryAxis: "x",
@@ -124,7 +153,21 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
             multi: nil
         )
         let kind: MotionKind = model == .spring ? .spring : .easing
-        let snippets = CodeGenerator.generate(kind: kind, model: model, timing: timing, fits: fits)
+        var snippets = CodeGenerator.generate(kind: kind, model: model, timing: timing, fits: fits)
+        if model == .spring && (sFit.initialVelocity != 0 || !(0.1...1.5).contains(sFit.dampingRatio)) {
+            // `.spring(response:dampingFraction:)` cannot carry launch velocity, and its snippet clamps extreme damping
+            snippets = CodeSnippets(
+                css: snippets.css,
+                framerMotion: snippets.framerMotion,
+                swiftUI: String(
+                    format: ".interpolatingSpring(mass: %.2f, stiffness: %.1f, damping: %.1f, initialVelocity: %.2f)",
+                    sFit.mass, sFit.stiffness, sFit.damping, sFit.initialVelocity
+                ),
+                reanimated: snippets.reanimated,
+                remotion: snippets.remotion,
+                afterEffects: snippets.afterEffects
+            )
+        }
 
         return MotionAnalysis(
             id: id,
@@ -139,6 +182,94 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
             fits: fits,
             snippets: snippets
         )
+    }
+
+    /// Simplify the sampled spring response into keyframes and a CSS `linear()` string that stay within
+    /// 0.4% of the analytic curve.
+    private static func springKeyframes(from points: [CurvePoint], durationMs: Double) -> BounceFit {
+        var keep = Set([0, points.count - 1])
+        var pending = [(0, points.count - 1)]
+        while let (start, end) = pending.popLast() {
+            guard end > start + 1 else { continue }
+            let a = points[start]
+            let b = points[end]
+            var worst = 0.004
+            var worstIndex: Int? = nil
+            for i in (start + 1)..<end {
+                let u = (points[i].t - a.t) / (b.t - a.t)
+                let error = abs(points[i].value - (a.value + (b.value - a.value) * u))
+                if error > worst {
+                    worst = error
+                    worstIndex = i
+                }
+            }
+            if let split = worstIndex {
+                keep.insert(split)
+                pending.append((start, split))
+                pending.append((split, end))
+            }
+        }
+
+        let keyframes = keep.sorted().map { i in
+            // A settled spring lands exactly on its target instead of a sub-pixel away from it
+            let settled = i == points.count - 1 && abs(points[i].value - 1.0) < 0.02
+            return Keyframe1D(
+                t: points[i].t,
+                tMs: points[i].t * durationMs,
+                value: settled ? 1.0 : points[i].value,
+                velocity: points[i].velocity
+            )
+        }
+        let stops = keyframes.enumerated().map { i, kf in
+            i == 0 || i == keyframes.count - 1
+                ? String(format: "%.3f", kf.value)
+                : String(format: "%.3f %.1f%%", kf.value, kf.t * 100.0)
+        }
+
+        let values = points.map(\.value)
+        let predicted = points.map { CurveMath.evalKeyframes1D(t: $0.t, keyframes: keyframes) }
+        let squaredError = zip(values, predicted).reduce(0.0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) }
+        var reversals = 0
+        for i in 1..<(values.count - 1)
+        where (values[i] - values[i - 1]) * (values[i + 1] - values[i]) < 0 && abs(values[i] - 1.0) > 0.005 {
+            reversals += 1
+        }
+
+        return BounceFit(
+            bounceCount: reversals,
+            peakOvershoot: max(0.0, (values.max() ?? 1.0) - 1.0),
+            keyframes: keyframes,
+            cssLinear: "linear(\(stops.joined(separator: ", ")))",
+            rmse: sqrt(squaredError / Double(values.count)),
+            rSquared: CurveMath.rSquared(actual: values, predicted: predicted),
+            isFloorBounce: false
+        )
+    }
+}
+
+public enum PresetStoreError: LocalizedError, Equatable {
+    case emptyName
+    case notFound(String)
+    case builtIn(String)
+    case nameInUse(String)
+    case ambiguousName(String, ids: [String])
+    case unreadableFile(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            return "Preset name cannot be empty"
+        case .notFound(let key):
+            return "No custom preset matches \"\(key)\""
+        case .builtIn(let key):
+            return "\"\(key)\" is a built-in preset and cannot be changed or deleted"
+        case .nameInUse(let name):
+            return "Another custom preset is already named \"\(name)\""
+        case .ambiguousName(let name, let ids):
+            return "Several custom presets are named \"\(name)\". Use an id: \(ids.joined(separator: ", "))"
+        case .unreadableFile(let path):
+            return "\(path) exists but is not valid preset JSON. Fix or remove it first so no presets are lost"
+        }
     }
 }
 
@@ -179,7 +310,7 @@ public struct PresetStore: Sendable {
             family: "Ease In-Out",
             model: .bezier,
             durationMs: 420,
-            bezier: BezierFit(x1: 0.65, y1: 0.00, x2: 0.35, y2: 1.00, rmse: 0, rSquared: 1.0),
+            bezier: BezierFit(x1: 0.65, y1: 0.00, x2: 0.35, y2: 1.00, family: "Ease In-Out", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
         MotionPreset(
@@ -188,7 +319,7 @@ public struct PresetStore: Sendable {
             family: "Ease In",
             model: .bezier,
             durationMs: 220,
-            bezier: BezierFit(x1: 0.55, y1: 0.00, x2: 0.85, y2: 0.15, rmse: 0, rSquared: 1.0),
+            bezier: BezierFit(x1: 0.55, y1: 0.00, x2: 0.85, y2: 0.15, family: "Ease In", rmse: 0, rSquared: 1.0),
             isBuiltIn: true
         ),
         MotionPreset(
@@ -231,10 +362,20 @@ public struct PresetStore: Sendable {
         )
     ]
 
+    /// Custom presets, or an empty list when the file is missing or unreadable.
     public func loadUserPresets() -> [MotionPreset] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let presets = try? JSONDecoder().decode([MotionPreset].self, from: data) else {
-            return []
+        (try? readUserPresets()) ?? []
+    }
+
+    /// Custom presets. Throws when a file exists but cannot be decoded, so callers never mistake it for empty.
+    public func readUserPresets() throws -> [MotionPreset] {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
+        guard let data = try? Data(contentsOf: fileURL) else {
+            throw PresetStoreError.unreadableFile(fileURL.path)
+        }
+        if data.isEmpty { return [] }
+        guard let presets = try? JSONDecoder().decode([MotionPreset].self, from: data) else {
+            throw PresetStoreError.unreadableFile(fileURL.path)
         }
         return presets
     }
@@ -243,22 +384,116 @@ public struct PresetStore: Sendable {
         Self.builtInPresets + loadUserPresets()
     }
 
+    /// Find any preset, built-in or custom, by exact id.
+    public func preset(id: String) -> MotionPreset? {
+        allPresets().first { $0.id == id }
+    }
+
+    /// Insert a custom preset, or update the existing one with the same `id` or case-insensitive `name`.
+    /// Updates keep the stored id and list position. An empty `id` is filled in from the name.
+    @discardableResult
+    public func upsert(_ preset: MotionPreset) throws -> (preset: MotionPreset, created: Bool) {
+        let nameKey = Self.key(preset.name)
+        guard !nameKey.isEmpty else { throw PresetStoreError.emptyName }
+        guard !Self.builtInPresets.contains(where: { $0.id == preset.id }) else {
+            throw PresetStoreError.builtIn(preset.id)
+        }
+
+        return try mutate { presets in
+            let byId = preset.id.isEmpty ? nil : presets.firstIndex { $0.id == preset.id }
+            let byName = presets.firstIndex { Self.key($0.name) == nameKey }
+
+            if let byId {
+                if presets.enumerated().contains(where: { $0.offset != byId && Self.key($0.element.name) == nameKey }) {
+                    throw PresetStoreError.nameInUse(preset.name)
+                }
+                presets[byId] = preset.stored(id: preset.id, replacing: presets[byId])
+                return (presets[byId], false)
+            }
+            if let byName {
+                presets[byName] = preset.stored(id: presets[byName].id, replacing: presets[byName])
+                return (presets[byName], false)
+            }
+            let id = preset.id.isEmpty ? Self.newId(for: preset.name, taken: Set(presets.map(\.id))) : preset.id
+            let saved = preset.stored(id: id)
+            presets.insert(saved, at: 0)
+            return (saved, true)
+        }
+    }
+
     public func saveUserPreset(_ preset: MotionPreset) throws {
-        var existing = loadUserPresets().filter { $0.id != preset.id }
-        existing.insert(preset, at: 0)
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(existing)
-        try data.write(to: fileURL, options: .atomic)
+        try upsert(preset)
+    }
+
+    /// Delete a custom preset by id, or by case-insensitive name. Returns the removed preset.
+    @discardableResult
+    public func delete(idOrName: String) throws -> MotionPreset {
+        let nameKey = Self.key(idOrName)
+        return try mutate { presets in
+            if let index = presets.firstIndex(where: { $0.id == idOrName }) {
+                return presets.remove(at: index)
+            }
+            let matches = presets.indices.filter { Self.key(presets[$0].name) == nameKey }
+            if matches.count > 1 {
+                throw PresetStoreError.ambiguousName(idOrName, ids: matches.map { presets[$0].id })
+            }
+            if let index = matches.first {
+                return presets.remove(at: index)
+            }
+            if Self.builtInPresets.contains(where: { $0.id == idOrName || Self.key($0.name) == nameKey }) {
+                throw PresetStoreError.builtIn(idOrName)
+            }
+            throw PresetStoreError.notFound(idOrName)
+        }
     }
 
     public func deleteUserPreset(id: String) throws {
-        let remaining = loadUserPresets().filter { $0.id != id }
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try mutate { $0.removeAll { $0.id == id } }
+    }
+
+    /// First unused "Base 1", "Base 2", ... across built-in and custom presets.
+    public static func uniqueName(base: String, existing: [MotionPreset]) -> String {
+        let taken = Set(existing.map { key($0.name) })
+        var n = 1
+        while taken.contains(key("\(base) \(n)")) { n += 1 }
+        return "\(base) \(n)"
+    }
+
+    /// Case-insensitive, whitespace-trimmed form used to match names.
+    public static func key(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func newId(for name: String, taken: Set<String>) -> String {
+        let slug = name.lowercased()
+            .split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber)) })
+            .joined(separator: "_")
+        let base = "custom_" + (slug.isEmpty ? "preset" : slug)
+        var id = base
+        var n = 2
+        while taken.contains(id) {
+            id = "\(base)_\(n)"
+            n += 1
+        }
+        return id
+    }
+
+    /// Read, change, and atomically rewrite the file while holding an advisory lock, because the HUD and any
+    /// number of MCP server processes can save at the same moment.
+    private func mutate<Result>(_ change: (inout [MotionPreset]) throws -> Result) throws -> Result {
+        let directory = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let lockPath = directory.appendingPathComponent(".\(fileURL.lastPathComponent).lock").path
+        let lock = open(lockPath, O_CREAT | O_RDWR, 0o644)
+        if lock >= 0 { flock(lock, LOCK_EX) }
+        defer { if lock >= 0 { close(lock) } }
+
+        var presets = try readUserPresets()
+        let result = try change(&presets)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(remaining)
-        try data.write(to: fileURL, options: .atomic)
+        try encoder.encode(presets).write(to: fileURL, options: .atomic)
+        return result
     }
 }

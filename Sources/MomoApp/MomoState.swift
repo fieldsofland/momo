@@ -9,6 +9,7 @@ public enum HUDPhase: Equatable {
     case recording     // Live capture on trackpad glass
     case confirmed     // Brief clean replay + "Pasted" confirmation (Space to Redo, auto-collapses after push-to-talk)
     case menu          // Clean Presets & settings drawer (opened via double-tap hotkey or clicking pill)
+    case editor        // Easing & Spring curve editor (opened from the Presets drawer)
 }
 
 public enum MotionCurves {
@@ -47,6 +48,8 @@ public final class MomoState: ObservableObject {
             return CGSize(width: 356, height: 234)
         case .menu:
             return CGSize(width: 272, height: 286)
+        case .editor:
+            return CGSize(width: 356, height: 336)
         }
     }
 
@@ -63,7 +66,7 @@ public final class MomoState: ObservableObject {
 
     // Latest analysis & presets
     @Published public var lastTake: RecordedTake? = nil
-    @Published public var presets: [MotionPreset] = PresetStore().allPresets()
+    @Published public var presets: [MotionPreset]
     @Published public var activePresetId: String? = nil
     @Published public var hoveredPresetId: String? = nil
     @Published public var statusLine: String = ""
@@ -83,8 +86,12 @@ public final class MomoState: ObservableObject {
     public var onCancel: (() -> Void)?
     public var onSuppressionChanged: ((Bool) -> Void)?
 
+    /// Working copy behind the curve editor
+    public let editor = CurveEditorModel()
+
     private let capture = TrackpadCapture()
-    private let presetStore = PresetStore()
+    private let presetStore: PresetStore
+    private var presetWatcher: PresetFileWatcher? = nil
     private var currentTakeFrames: [TrackpadFrame] = []
     private var recordingStartMs: Double? = nil
     private var hadAnyTouchesInTake: Bool = false
@@ -103,9 +110,12 @@ public final class MomoState: ObservableObject {
     public init(
         oneShot: Bool,
         initialContext: StageContext = .card,
-        startInStandby: Bool = false
+        startInStandby: Bool = false,
+        presetStore: PresetStore = PresetStore()
     ) {
         self.isOneShotCapture = oneShot
+        self.presetStore = presetStore
+        self.presets = presetStore.allPresets()
         _ = initialContext
         self.phase = startInStandby ? .standby : .armed
 
@@ -117,6 +127,13 @@ public final class MomoState: ObservableObject {
     }
 
     public func startHardwareCapture() {
+        // Presets saved by an MCP agent or another process show up without reopening the drawer
+        let watcher = PresetFileWatcher(fileURL: presetStore.fileURL) { [weak self] in
+            MainActor.assumeIsolated { self?.reloadPresets() }
+        }
+        watcher.start()
+        presetWatcher = watcher
+        reloadPresets()
         syncHardwareAndTimersForPhase()
         updateSystemSuppression()
     }
@@ -126,6 +143,9 @@ public final class MomoState: ObservableObject {
         finishTimer?.invalidate()
         finishTimer = nil
         stopReplayClock()
+        editor.stopPreview()
+        presetWatcher?.stop()
+        presetWatcher = nil
         capture.stop()
         isHardwareTrackpadActive = false
         onSuppressionChanged?(false)
@@ -172,6 +192,7 @@ public final class MomoState: ObservableObject {
         finishTimer = nil
         isHandsFreeLocked = false
         isPushToTalkHeld = false
+        reloadPresets()
         phase = .menu
         syncHardwareAndTimersForPhase()
         updateSystemSuppression()
@@ -216,6 +237,10 @@ public final class MomoState: ObservableObject {
     }
 
     public func handleEscape() {
+        if phase == .editor {
+            closeEditor()
+            return
+        }
         autoCollapseTask?.cancel()
         isHandsFreeLocked = false
         isPushToTalkHeld = false
@@ -297,9 +322,8 @@ public final class MomoState: ObservableObject {
     public func saveLastTakeAsPreset() {
         guard let take = lastTake, !take.isPreset else { return }
         let analysis = take.analysis
-        let userCount = presetStore.loadUserPresets().count + 1
         let familyLabel = primaryLabel(for: analysis)
-        let name = "\(familyLabel) \(userCount)"
+        let name = PresetStore.uniqueName(base: familyLabel, existing: presetStore.allPresets())
         let preset = MotionPreset(
             id: "preset_\(analysis.id)",
             name: name,
@@ -311,14 +335,59 @@ public final class MomoState: ObservableObject {
             isBuiltIn: false
         )
         try? presetStore.saveUserPreset(preset)
-        presets = presetStore.allPresets()
+        reloadPresets()
         statusLine = "Saved \(name)"
     }
 
     public func deleteUserPreset(_ preset: MotionPreset) {
         guard !preset.isBuiltIn else { return }
         try? presetStore.deleteUserPreset(id: preset.id)
-        presets = presetStore.allPresets()
+        reloadPresets()
+    }
+
+    /// Pick up presets saved by the editor, an MCP agent, or a hand edit.
+    public func reloadPresets() {
+        // Keep the current list if the file is caught mid-edit or malformed
+        guard let custom = try? presetStore.readUserPresets() else { return }
+        let latest = PresetStore.builtInPresets + custom
+        guard latest != presets else { return }
+        presets = latest
+        editor.updateExistingPresets(latest)
+    }
+
+    // MARK: - Curve Editor
+
+    /// Open the editor for a custom preset, or for a new one when `preset` is nil.
+    public func openEditor(_ preset: MotionPreset? = nil) {
+        guard preset?.isBuiltIn != true else { return }
+        autoCollapseTask?.cancel()
+        finishTimer?.invalidate()
+        finishTimer = nil
+        isHandsFreeLocked = false
+        isPushToTalkHeld = false
+        hoveredPresetId = nil
+        editor.begin(editing: preset, existing: presets)
+        phase = .editor
+        syncHardwareAndTimersForPhase()
+        updateSystemSuppression()
+    }
+
+    public func closeEditor() {
+        openMenu()
+    }
+
+    public func saveEditor() {
+        // Commit whatever is still being typed before reading the values
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        guard editor.canSave else { return }
+        do {
+            let saved = try presetStore.upsert(editor.makePreset()).preset
+            openMenu()
+            activePresetId = saved.id
+            hoveredPresetId = saved.id
+        } catch {
+            editor.saveError = error.localizedDescription
+        }
     }
 
     // MARK: - Frame Ingestion
@@ -522,8 +591,9 @@ public final class MomoState: ObservableObject {
     }
 
     private func syncHardwareAndTimersForPhase() {
+        if phase != .editor { editor.stopPreview() }
         switch phase {
-        case .standby, .menu:
+        case .standby, .menu, .editor:
             capture.stop()
             isHardwareTrackpadActive = false
             stopReplayClock()

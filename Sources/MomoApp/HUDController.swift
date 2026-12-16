@@ -241,8 +241,14 @@ public final class HUDController: NSObject {
 
         state.onDeliverOutput = { [weak self] analysis, mode in
             guard let self else { return nil }
-            let text = self.state.preferences.formattedOutput(for: analysis)
-            return self.clipboard.deliver(text, mode: mode, previousApp: self.previousApp)
+            let presetName = self.state.presets.first(where: { $0.id == analysis.id })?.name
+            let payload = RichClipboardPayload.build(
+                for: analysis,
+                presetName: presetName,
+                format: self.state.preferences.copyFormat,
+                preferences: self.state.preferences
+            )
+            return self.clipboard.deliver(payload, mode: mode, previousApp: self.previousApp)
         }
 
         hotkeyGuard.onEvent = { [weak self] event in

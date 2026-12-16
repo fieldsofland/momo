@@ -1,6 +1,156 @@
 import AppKit
 import MomoCore
 
+struct RichClipboardPayload {
+    let plainText: String
+    let html: String?
+    let rtf: Data?
+
+    init(plainText: String, html: String? = nil, rtf: Data? = nil) {
+        self.plainText = plainText
+        self.html = html
+        self.rtf = rtf
+    }
+
+    @MainActor
+    static func build(
+        for analysis: MotionAnalysis,
+        presetName: String?,
+        format: ClipboardCopyFormat,
+        preferences: MomoPreferences
+    ) -> RichClipboardPayload {
+        guard format == .promptChip else {
+            return RichClipboardPayload(plainText: preferences.formattedOutput(for: analysis))
+        }
+
+        let ms = Int(round(analysis.timing.scaledDurationMs))
+        let isPreset = presetName != nil
+        let title = presetName ?? displayTitle(for: analysis)
+        let detail = parameterSummary(for: analysis)
+        let idSuffix = isPreset ? nil : analysis.id
+
+        let plainParts = [detail, "\(ms)ms", idSuffix].compactMap { $0 }.filter { !$0.isEmpty }
+        let plainText = "\(title) (\(plainParts.joined(separator: " / ")))"
+
+        let svg = miniCurveSVG(for: analysis)
+        let escapedTitle = escapeHTML(title)
+        let escapedDetail = escapeHTML(detail)
+        let escapedId = idSuffix.map { " / \(escapeHTML($0))" } ?? ""
+        let html = """
+        <span style="display:inline-flex;align-items:center;gap:5px;padding:1.5px 7px 1.5px 5px;border-radius:6px;background:#ecece8;border:1px solid rgba(0,0,0,0.09);font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;font-size:12px;line-height:1.4;color:#1a1b1f;vertical-align:baseline;white-space:nowrap;">\(svg)<strong style="font-weight:600;color:#1a1b1f;">\(escapedTitle)</strong><span style="color:#656871;font-variant-numeric:tabular-nums;font-size:11px;font-weight:500;">\(ms) ms</span><span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#777a83;">\(escapedDetail)\(escapedId)</span></span>
+        """
+
+        let rtf = buildRTF(title: title, ms: ms, detail: detail, id: idSuffix)
+        return RichClipboardPayload(plainText: plainText, html: html, rtf: rtf)
+    }
+
+    private static func displayTitle(for analysis: MotionAnalysis) -> String {
+        switch analysis.detectedKind {
+        case .easing: return analysis.fits.bezier.family
+        case .spring: return "Spring"
+        case .bounce: return "Bounce"
+        case .path: return "Motion Path"
+        case .rotation: return "Rotation"
+        case .scale: return "Scale"
+        case .transform: return "Transform"
+        case .multi: return "Stagger"
+        }
+    }
+
+    private static func parameterSummary(for analysis: MotionAnalysis) -> String {
+        switch analysis.detectedKind {
+        case .easing:
+            let b = analysis.fits.bezier
+            return String(format: "%.2f, %.2f, %.2f, %.2f", b.x1, b.y1, b.x2, b.y2)
+        case .spring:
+            let s = analysis.fits.spring
+            return String(format: "stiffness %.0f, damping %.1f, mass %.1f", s.stiffness, s.damping, s.mass)
+        case .bounce:
+            let n = analysis.fits.bounce.bounceCount
+            return n == 1 ? "1 bounce" : "\(n) bounces"
+        case .path:
+            let segs = analysis.fits.path?.cubicSegments.count ?? 0
+            return segs > 0 ? "\(segs) cubics" : "2D path"
+        case .rotation:
+            let deg = analysis.fits.transform?.totalRotationDeg ?? 0
+            return String(format: "%.0f°", deg)
+        case .scale:
+            let endScale = analysis.fits.transform?.endScale ?? 1.0
+            return String(format: "%.2fx", endScale)
+        case .transform:
+            let endScale = analysis.fits.transform?.endScale ?? 1.0
+            let deg = analysis.fits.transform?.totalRotationDeg ?? 0
+            return String(format: "%.2fx, %.0f°", endScale, deg)
+        case .multi:
+            let count = analysis.fits.multi?.objectCount ?? 2
+            return "\(count) tracks"
+        }
+    }
+
+    private static func miniCurveSVG(for analysis: MotionAnalysis) -> String {
+        var pts: [String] = []
+        let steps = 16
+        let durSec = max(0.15, analysis.timing.scaledDurationMs / 1000.0)
+        for i in 0...steps {
+            let t = Double(i) / Double(steps)
+            let v: Double
+            switch analysis.detectedKind {
+            case .spring:
+                let s = analysis.fits.spring
+                v = CurveMath.evalSpring(tSec: t * durSec, mass: s.mass, stiffness: s.stiffness, damping: s.damping, initialVelocity: s.initialVelocity)
+            case .bounce:
+                v = CurveMath.evalKeyframes1D(t: t, keyframes: analysis.fits.bounce.keyframes)
+            default:
+                let b = analysis.fits.bezier
+                v = CurveMath.evalCubicBezier(x: t, x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2)
+            }
+            let x = 1.0 + t * 12.0
+            let y = 9.0 - max(-0.2, min(1.25, v)) * 7.5
+            pts.append(String(format: "%.1f,%.1f", x, y))
+        }
+        let d = "M " + pts.joined(separator: " L ")
+        return ##"<svg width="14" height="10" viewBox="0 0 14 10" fill="none" style="flex-shrink:0;"><path d="\##(d)" stroke="#1e2024" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+    }
+
+    @MainActor
+    private static func buildRTF(title: String, ms: Int, detail: String, id: String?) -> Data? {
+        let out = NSMutableAttributedString()
+        let bg = NSColor(calibratedRed: 0.93, green: 0.93, blue: 0.91, alpha: 1.0)
+        let ink = NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.12, alpha: 1.0)
+        let muted = NSColor(calibratedRed: 0.40, green: 0.41, blue: 0.44, alpha: 1.0)
+
+        out.append(NSAttributedString(string: " \(title) ", attributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: ink,
+            .backgroundColor: bg,
+        ]))
+        out.append(NSAttributedString(string: "\(ms) ms ", attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: muted,
+            .backgroundColor: bg,
+        ]))
+        let tail = id.map { "(\(detail) / \($0)) " } ?? "(\(detail)) "
+        out.append(NSAttributedString(string: tail, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular),
+            .foregroundColor: muted,
+            .backgroundColor: bg,
+        ]))
+
+        return try? out.data(
+            from: NSRange(location: 0, length: out.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+    }
+
+    private static func escapeHTML(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+}
+
 @MainActor
 final class ClipboardDelivery {
     private let board: NSPasteboard
@@ -10,18 +160,18 @@ final class ClipboardDelivery {
         self.board = board
     }
 
-    /// Report what was dispatched. Without Accessibility the text stays on the clipboard.
-    func deliver(_ text: String, mode: OutputDeliveryMode, previousApp: NSRunningApplication?) -> OutputDeliveryMode? {
+    /// Report what was dispatched. Without Accessibility the payload stays on the clipboard.
+    func deliver(_ payload: RichClipboardPayload, mode: OutputDeliveryMode, previousApp: NSRunningApplication?) -> OutputDeliveryMode? {
         guard mode == .autoPaste, HotkeyAndGestureGuard.isAccessibilityGranted,
               let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else {
             pendingRestore = nil
-            return write(text) ? .copyOnly : nil
+            return write(payload) ? .copyOnly : nil
         }
 
         if NSApp.isActive { previousApp?.activate(options: []) }
-        return paste(text) {
+        return paste(payload) {
             down.flags = .maskCommand
             up.flags = .maskCommand
             down.post(tap: .cghidEventTap)
@@ -29,7 +179,11 @@ final class ClipboardDelivery {
         }
     }
 
-    func paste(_ text: String, dispatch: @escaping @MainActor () -> Void) -> OutputDeliveryMode? {
+    func deliver(_ text: String, mode: OutputDeliveryMode, previousApp: NSRunningApplication?) -> OutputDeliveryMode? {
+        deliver(RichClipboardPayload(plainText: text), mode: mode, previousApp: previousApp)
+    }
+
+    func paste(_ payload: RichClipboardPayload, dispatch: @escaping @MainActor () -> Void) -> OutputDeliveryMode? {
         // A rapid second pick should restore the original items, not the first pick.
         let saved: [NSPasteboardItem]
         if let pendingRestore, pendingRestore.change == board.changeCount {
@@ -37,7 +191,7 @@ final class ClipboardDelivery {
         } else {
             saved = snapshot()
         }
-        guard write(text) else { return nil }
+        guard write(payload) else { return nil }
         let change = board.changeCount
         pendingRestore = (change, saved)
 
@@ -58,9 +212,17 @@ final class ClipboardDelivery {
         return .autoPaste
     }
 
-    private func write(_ text: String) -> Bool {
+    private func write(_ payload: RichClipboardPayload) -> Bool {
         board.clearContents()
-        return board.setString(text, forType: .string)
+        let item = NSPasteboardItem()
+        item.setString(payload.plainText, forType: .string)
+        if let html = payload.html {
+            item.setString(html, forType: .html)
+        }
+        if let rtf = payload.rtf {
+            item.setData(rtf, forType: .rtf)
+        }
+        return board.writeObjects([item])
     }
 
     // Materialize representations before clearContents invalidates the original items.

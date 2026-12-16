@@ -26,7 +26,7 @@ struct CurveEditorView: View {
                 case .spring: springControls.transition(.opacity)
                 }
             }
-            .frame(height: 40)
+            .frame(height: model.mode == .easing ? 28 : 42)
             .padding(.horizontal, 13)
             .padding(.top, 8)
 
@@ -71,126 +71,118 @@ struct CurveEditorView: View {
             Spacer()
 
             Button {
-                model.toggleLoop()
+                state.enterStandby()
             } label: {
-                HugeIcon(.loop, size: 12, lineWidth: 1.75)
-                    .foregroundStyle(model.isLooping ? finish.accentColor : finish.secondaryInk)
+                HugeIcon(.collapse, size: 10.5, lineWidth: 2.0)
             }
             .buttonStyle(MotionKeycapStyle(finish: finish, compact: true))
-            .help(model.isLooping ? "Stop Looping" : "Loop Preview")
-            .accessibilityLabel("Loop Preview")
-            .accessibilityValue(model.isLooping ? "On" : "Off")
-
-            Button {
-                model.replay()
-            } label: {
-                HStack(spacing: 4.5) {
-                    HugeIcon(.redo, size: 11, lineWidth: 1.75)
-                    Text("Replay")
-                }
-            }
-            .buttonStyle(MotionKeycapStyle(finish: finish))
+            .help("Collapse")
+            .accessibilityLabel("Collapse")
         }
     }
 
-    // MARK: - Easing Fields
+    // MARK: - Easing Fields (Figma-Style Inline Scrubbable Icon Inputs)
 
     private var easingControls: some View {
-        HStack(spacing: 6) {
-            easingField("X1", \.x1, range: 0...1)
-            easingField("Y1", \.y1, range: BezierControlPoints.yRange)
-            easingField("X2", \.x2, range: 0...1)
-            easingField("Y2", \.y2, range: BezierControlPoints.yRange)
-            VStack(alignment: .leading, spacing: 3) {
-                caption("Duration")
-                NumericField(
-                    label: "Duration in Milliseconds",
-                    value: model.easingDurationMs,
-                    range: CurveEditorModel.durationRange,
-                    step: 10,
-                    decimals: 0...0,
-                    suffix: "ms",
-                    finish: finish,
-                    onPaste: model.applyPastedCurve
-                ) { value in
+        HStack(spacing: 5) {
+            easingField("X1", icon: .x1, \.x1, range: 0...1)
+            easingField("Y1", icon: .y1, \.y1, range: BezierControlPoints.yRange)
+            easingField("X2", icon: .x2, \.x2, range: 0...1)
+            easingField("Y2", icon: .y2, \.y2, range: BezierControlPoints.yRange)
+            NumericField(
+                label: "Duration in Milliseconds",
+                icon: .duration,
+                value: model.easingDurationMs,
+                range: CurveEditorModel.durationRange,
+                step: 5,
+                scrubSensitivity: 1.5,
+                fineSensitivity: 0.4,
+                coarseStep: 25,
+                decimals: 0...0,
+                suffix: "ms",
+                finish: finish,
+                onPaste: model.applyPastedCurve,
+                onChange: { value in
                     model.easingDurationMs = value
+                },
+                onEnd: {
                     model.replay()
                 }
-            }
+            )
             .frame(width: 82)
         }
     }
 
     private func easingField(
         _ label: String,
+        icon: ScrubIconKind,
         _ key: WritableKeyPath<BezierControlPoints, Double>,
         range: ClosedRange<Double>
     ) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            caption(label)
-            NumericField(
-                label: label,
-                value: model.points[keyPath: key],
-                range: range,
-                step: 0.01,
-                decimals: 2...4,
-                finish: finish,
-                onPaste: model.applyPastedCurve
-            ) { value in
+        NumericField(
+            label: label,
+            icon: icon,
+            value: model.points[keyPath: key],
+            range: range,
+            step: 0.01,
+            scrubSensitivity: 0.003,
+            fineSensitivity: 0.001,
+            coarseStep: 0.05,
+            decimals: 2...4,
+            finish: finish,
+            onPaste: model.applyPastedCurve,
+            onChange: { value in
                 model.points[keyPath: key] = value
+            },
+            onEnd: {
                 model.replay()
             }
-        }
+        )
     }
 
-    // MARK: - Spring Channels
+    // MARK: - Spring Channels (Figma-Style Scrubbable Icon Inputs)
 
     private var springControls: some View {
-        HStack(spacing: 7) {
-            springChannel("Stiffness", \.stiffness, range: CurveEditorModel.stiffnessRange, step: 5, decimals: 0...1)
-            springChannel("Damping", \.damping, range: CurveEditorModel.dampingRange, step: 0.5, decimals: 0...1)
-            springChannel("Mass", \.mass, range: CurveEditorModel.massRange, step: 0.05, decimals: 1...2)
-            springChannel("Velocity", \.initialVelocity, range: CurveEditorModel.velocityRange, step: 0.1, decimals: 1...1)
+        HStack(spacing: 6) {
+            springChannel("Stiffness", icon: .stiffness, \.stiffness, range: CurveEditorModel.stiffnessRange, step: 1, scrub: 1.2, fine: 0.3, coarse: 10, decimals: 0...1)
+            springChannel("Damping", icon: .damping, \.damping, range: CurveEditorModel.dampingRange, step: 0.1, scrub: 0.12, fine: 0.03, coarse: 1.0, decimals: 0...1)
+            springChannel("Mass", icon: .mass, \.mass, range: CurveEditorModel.massRange, step: 0.05, scrub: 0.006, fine: 0.002, coarse: 0.1, decimals: 1...2)
+            springChannel("Velocity", icon: .velocity, \.initialVelocity, range: CurveEditorModel.velocityRange, step: 0.1, scrub: 0.03, fine: 0.01, coarse: 0.5, decimals: 1...1)
         }
     }
 
     private func springChannel(
         _ label: String,
+        icon: ScrubIconKind,
         _ key: WritableKeyPath<SpringPhysics, Double>,
         range: ClosedRange<Double>,
         step: Double,
+        scrub: Double,
+        fine: Double,
+        coarse: Double,
         decimals: ClosedRange<Int>
     ) -> some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 0) {
-                caption(label)
-                    .tracking(-0.2)
-                    .fixedSize()
-                Spacer(minLength: 0)
-                NumericField(
-                    label: label,
-                    value: model.spring[keyPath: key],
-                    range: range,
-                    step: step,
-                    decimals: decimals,
-                    compact: true,
-                    finish: finish,
-                    onPaste: model.applyPastedCurve
-                ) { value in
-                    model.spring[keyPath: key] = value
-                    model.replay()
-                }
-                .frame(width: 33)
-            }
-            ChannelSlider(
+        VStack(alignment: .leading, spacing: 3) {
+            caption(label)
+            NumericField(
+                label: label,
+                icon: icon,
                 value: model.spring[keyPath: key],
                 range: range,
                 step: step,
+                scrubSensitivity: scrub,
+                fineSensitivity: fine,
+                coarseStep: coarse,
+                decimals: decimals,
                 finish: finish,
-                onChange: { model.spring[keyPath: key] = $0 },
-                onEnd: { model.replay() }
+                onPaste: model.applyPastedCurve,
+                onChange: { value in
+                    model.spring[keyPath: key] = value
+                },
+                onEnd: {
+                    model.replay()
+                }
             )
-            .accessibilityLabel(label)
         }
     }
 
@@ -238,6 +230,7 @@ private struct CurveEditorStage: View {
 
     @State private var hoveredHandle: CurveEditorModel.Handle? = nil
     @State private var drag: DragSession? = nil
+    @State private var snappedAngleDeg: Int? = nil
 
     private struct DragSession {
         let handle: CurveEditorModel.Handle
@@ -272,6 +265,13 @@ private struct CurveEditorStage: View {
                 }
                 .allowsHitTesting(false)
 
+                // Click the preview rail anytime for an extra replay pass
+                Color.clear
+                    .contentShape(Rectangle())
+                    .frame(width: geo.size.width, height: Self.railHeight)
+                    .offset(y: geo.size.height - Self.railHeight)
+                    .onTapGesture { model.replay() }
+
                 if model.mode == .easing {
                     tangentHandles(plot: plot)
                         .transition(.opacity)
@@ -290,6 +290,13 @@ private struct CurveEditorStage: View {
 
                 statusText
                     .allowsHitTesting(false)
+
+                // Click the preview rail anytime for an extra replay pass
+                Color.clear
+                    .contentShape(Rectangle())
+                    .frame(width: geo.size.width, height: Self.railHeight)
+                    .offset(y: geo.size.height - Self.railHeight)
+                    .onTapGesture { model.replay() }
 
                 if model.mode == .easing {
                     Color.clear
@@ -430,11 +437,14 @@ private struct CurveEditorStage: View {
                 let at = active == .p1 ? p1 : p2
                 let x = active == .p1 ? model.points.x1 : model.points.x2
                 let y = active == .p1 ? model.points.y1 : model.points.y2
-                Text(String(format: "%.2f, %.2f", x, y))
+                let coordText = snappedAngleDeg.map { String(format: "%.2f, %.2f  %d°", x, y, $0) }
+                    ?? String(format: "%.2f, %.2f", x, y)
+                Text(coordText)
                     .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .foregroundStyle(finish.primaryInk)
                     .padding(.horizontal, 7)
-                    .frame(width: 76, height: 20)
+                    .frame(minWidth: 76, minHeight: 20)
+                    .fixedSize()
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(finish.chassisGradient[0])
@@ -446,7 +456,7 @@ private struct CurveEditorStage: View {
                     )
                     // Sits beside the handle and flips sides before it can leave the glass
                     .position(
-                        x: at.x + (at.x + 100 > plot.size.width ? -54 : 54),
+                        x: at.x + (at.x + 114 > plot.size.width ? -60 : 60),
                         y: max(16, min(plot.size.height - 14, at.y))
                     )
                     .transition(.opacity)
@@ -497,13 +507,33 @@ private struct CurveEditorStage: View {
                     model.activeHandle = handle
                 }
                 guard let drag, gesture.translation != .zero else { return }
-                let target = drag.plot.value(at: CGPoint(
+                let rawPt = CGPoint(
                     x: gesture.location.x + drag.grabOffset.width,
                     y: gesture.location.y + drag.grabOffset.height
-                ))
-                let x = (min(1, max(0, target.t)) * 100).rounded() / 100
+                )
+                let target = drag.plot.value(at: rawPt)
+                var x = (min(1, max(0, target.t)) * 100).rounded() / 100
                 let range = CurveEditorModel.handleYRange
-                let y = (min(range.upperBound, max(range.lowerBound, target.value)) * 100).rounded() / 100
+                var y = (min(range.upperBound, max(range.lowerBound, target.value)) * 100).rounded() / 100
+
+                // Shift snaps tangent arm cleanly to 0° (horizontal) or 90° (vertical) from its anchor
+                if NSEvent.modifierFlags.contains(.shift) {
+                    let anchorPt = drag.handle == .p1
+                        ? drag.plot.point(t: 0, value: 0)
+                        : drag.plot.point(t: 1, value: 1)
+                    let dx = abs(rawPt.x - anchorPt.x)
+                    let dy = abs(rawPt.y - anchorPt.y)
+                    if dx >= dy {
+                        y = drag.handle == .p1 ? 0.0 : 1.0
+                        snappedAngleDeg = 0
+                    } else {
+                        x = drag.handle == .p1 ? 0.0 : 1.0
+                        snappedAngleDeg = 90
+                    }
+                } else {
+                    snappedAngleDeg = nil
+                }
+
                 switch drag.handle {
                 case .p1: (model.points.x1, model.points.y1) = (x, y)
                 case .p2: (model.points.x2, model.points.y2) = (x, y)
@@ -512,6 +542,7 @@ private struct CurveEditorStage: View {
             .onEnded { _ in
                 if drag != nil { model.replay() }
                 drag = nil
+                snappedAngleDeg = nil
                 model.activeHandle = nil
             }
     }
@@ -748,92 +779,196 @@ private struct KeycapFace: View {
     }
 }
 
-private struct ChannelSlider: View {
+// MARK: - Figma-Style Scrubbable Icon Badges
+
+private enum ScrubIconKind {
+    case x1, y1, x2, y2, duration, stiffness, damping, mass, velocity
+}
+
+/// Crisp vector glyph inside the left side of each numeric pill; hover shows horizontal resize cursor,
+/// dragging left/right adjusts the value smoothly and finely (Option = ultra-fine, Shift = coarse snaps).
+private struct ScrubIconBadge: View {
+    let kind: ScrubIconKind
     let value: Double
     let range: ClosedRange<Double>
     let step: Double
+    let sensitivity: Double
+    let fineSensitivity: Double
+    let coarseStep: Double
     let finish: MacBookFinish
-    let onChange: (Double) -> Void
-    let onEnd: () -> Void
+    let onScrubChange: (Double) -> Void
+    let onScrubEnd: () -> Void
+    @Binding var isScrubbing: Bool
 
-    @State private var isDragging = false
-    private let knob = CGSize(width: 11, height: 15)
+    @State private var isHovered = false
+    @State private var dragStartValue: Double? = nil
 
     var body: some View {
-        GeometryReader { geo in
-            let travel = geo.size.width - knob.width
-            let x = fraction(value) * travel
-            // Velocity fills outward from zero; everything else fills from the left
-            let origin = fraction(min(range.upperBound, max(range.lowerBound, 0))) * travel
-
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(finish.recessedCapsuleFill)
-                    .frame(height: 4)
-                Capsule()
-                    .fill(finish.accentColor.opacity(0.70))
-                    .frame(width: abs(x - origin) + (origin == 0 ? knob.width * 0.5 : 0), height: 2)
-                    .offset(x: min(x, origin) + (origin == 0 ? 1 : knob.width * 0.5))
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(finish.chassisGradient[0])
-                    .overlay(KeycapFace(finish: finish, cornerRadius: 4))
-                    .frame(width: knob.width, height: knob.height)
-                    .scaleEffect(isDragging ? 1.08 : 1)
-                    .animation(MotionCurves.hoverSpring, value: isDragging)
-                    .offset(x: x)
-            }
-            .frame(maxHeight: .infinity)
+        iconGlyph
+            .foregroundStyle(isScrubbing ? finish.primaryInk : (isHovered ? finish.primaryInk.opacity(0.85) : finish.secondaryInk.opacity(0.82)))
+            .frame(width: badgeWidth, height: 22)
             .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering != isHovered {
+                    isHovered = hovering
+                    if hovering {
+                        NSCursor.resizeLeftRight.push()
+                    } else if !isScrubbing {
+                        NSCursor.pop()
+                    }
+                }
+            }
+            .onDisappear {
+                if isHovered || isScrubbing {
+                    NSCursor.pop()
+                }
+            }
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { gesture in
-                        if !isDragging {
+                        if dragStartValue == nil {
                             NSApp.keyWindow?.makeFirstResponder(nil)
-                            isDragging = true
+                            dragStartValue = value
+                            if !isScrubbing {
+                                isScrubbing = true
+                                if !isHovered { NSCursor.resizeLeftRight.push() }
+                            }
                         }
-                        let t = Double(max(0, min(1, (gesture.location.x - knob.width * 0.5) / travel)))
-                        onChange(snapped(range.lowerBound + t * (range.upperBound - range.lowerBound)))
+                        guard let start = dragStartValue else { return }
+                        let mods = NSEvent.modifierFlags
+                        let rate = mods.contains(.option) ? fineSensitivity : sensitivity
+                        let raw = start + Double(gesture.translation.width) * rate
+                        let activeStep = mods.contains(.shift) ? coarseStep : (mods.contains(.option) ? min(step, fineSensitivity) : step)
+                        let snapped = activeStep > 0 ? (raw / activeStep).rounded() * activeStep : raw
+                        let clamped = min(range.upperBound, max(range.lowerBound, (snapped * 10_000).rounded() / 10_000))
+                        if clamped != value {
+                            onScrubChange(clamped)
+                        }
                     }
                     .onEnded { _ in
-                        isDragging = false
-                        onEnd()
+                        dragStartValue = nil
+                        let wasScrubbing = isScrubbing
+                        isScrubbing = false
+                        if !isHovered { NSCursor.pop() }
+                        if wasScrubbing { onScrubEnd() }
                     }
             )
-        }
-        .frame(height: 16)
-        .accessibilityElement()
-        .accessibilityValue(String(format: "%g", value))
-        .accessibilityAdjustableAction { direction in
-            onChange(snapped(value + (direction == .increment ? step : -step)))
-            onEnd()
+    }
+
+    private var badgeWidth: CGFloat {
+        switch kind {
+        case .x1, .y1, .x2, .y2: return 17
+        case .duration, .stiffness, .damping, .mass, .velocity: return 16
         }
     }
 
-    private func fraction(_ v: Double) -> CGFloat {
-        CGFloat(max(0, min(1, (v - range.lowerBound) / (range.upperBound - range.lowerBound))))
-    }
-
-    private func snapped(_ v: Double) -> Double {
-        let onStep = (v / step).rounded() * step
-        return min(range.upperBound, max(range.lowerBound, (onStep * 1000).rounded() / 1000))
+    @ViewBuilder
+    private var iconGlyph: some View {
+        switch kind {
+        case .x1:
+            Text("X1").font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+        case .y1:
+            Text("Y1").font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+        case .x2:
+            Text("X2").font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+        case .y2:
+            Text("Y2").font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+        case .duration:
+            // Tiny crisp stopwatch/clock vector icon
+            Canvas { ctx, sz in
+                let r = min(sz.width, sz.height) * 0.34
+                let c = CGPoint(x: sz.width * 0.5, y: sz.height * 0.54)
+                ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)),
+                           with: .foreground, style: StrokeStyle(lineWidth: 1.25))
+                var top = Path()
+                top.move(to: CGPoint(x: c.x - 1.5, y: c.y - r - 1.6))
+                top.addLine(to: CGPoint(x: c.x + 1.5, y: c.y - r - 1.6))
+                ctx.stroke(top, with: .foreground, style: StrokeStyle(lineWidth: 1.25, lineCap: .round))
+                var hands = Path()
+                hands.move(to: CGPoint(x: c.x, y: c.y - r * 0.55))
+                hands.addLine(to: c)
+                hands.addLine(to: CGPoint(x: c.x + r * 0.45, y: c.y + r * 0.15))
+                ctx.stroke(hands, with: .foreground, style: StrokeStyle(lineWidth: 1.15, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 13, height: 13)
+        case .stiffness:
+            // Tiny spring coil zigzag
+            Canvas { ctx, sz in
+                var p = Path()
+                let y = sz.height * 0.5
+                p.move(to: CGPoint(x: 1.5, y: y))
+                p.addLine(to: CGPoint(x: 3.5, y: y - 3.2))
+                p.addLine(to: CGPoint(x: 5.8, y: y + 3.2))
+                p.addLine(to: CGPoint(x: 8.2, y: y - 3.2))
+                p.addLine(to: CGPoint(x: 10.2, y: y + 3.2))
+                p.addLine(to: CGPoint(x: 11.8, y: y))
+                ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 13, height: 13)
+        case .damping:
+            // Tiny damped sine wave
+            Canvas { ctx, sz in
+                var p = Path()
+                let mid = sz.height * 0.5
+                p.move(to: CGPoint(x: 1.5, y: mid))
+                p.addQuadCurve(to: CGPoint(x: 5.5, y: mid), control: CGPoint(x: 3.5, y: mid - 4.5))
+                p.addQuadCurve(to: CGPoint(x: 9.0, y: mid), control: CGPoint(x: 7.25, y: mid + 2.6))
+                p.addQuadCurve(to: CGPoint(x: 11.8, y: mid), control: CGPoint(x: 10.4, y: mid - 1.1))
+                ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 13, height: 13)
+        case .mass:
+            // Tiny solid calibration weight
+            Canvas { ctx, sz in
+                var body = Path()
+                body.move(to: CGPoint(x: 4.0, y: 4.8))
+                body.addLine(to: CGPoint(x: 9.0, y: 4.8))
+                body.addLine(to: CGPoint(x: 10.6, y: 10.5))
+                body.addLine(to: CGPoint(x: 2.4, y: 10.5))
+                body.closeSubpath()
+                ctx.stroke(body, with: .foreground, style: StrokeStyle(lineWidth: 1.2, lineJoin: .round))
+                ctx.stroke(Path(ellipseIn: CGRect(x: 5.0, y: 2.0, width: 3.0, height: 2.8)),
+                           with: .foreground, style: StrokeStyle(lineWidth: 1.15))
+            }
+            .frame(width: 13, height: 13)
+        case .velocity:
+            // Tiny forward velocity chevron arrow
+            Canvas { ctx, sz in
+                var p = Path()
+                p.move(to: CGPoint(x: 2.0, y: 6.5))
+                p.addLine(to: CGPoint(x: 10.5, y: 6.5))
+                p.move(to: CGPoint(x: 7.5, y: 3.5))
+                p.addLine(to: CGPoint(x: 10.5, y: 6.5))
+                p.addLine(to: CGPoint(x: 7.5, y: 9.5))
+                ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 13, height: 13)
+        }
     }
 }
 
 // MARK: - Text Fields
 
-/// Tabular numeric field. Values apply live while typing once they are in range, arrow keys nudge,
-/// and pasting a cubic-bezier anywhere fills the whole curve.
+/// Tabular numeric field with Figma-style scrubbable left icon badge. Values apply live while scrubbing
+/// or typing once in range, arrow keys nudge, and pasting a cubic-bezier anywhere fills the whole curve.
 private struct NumericField: View {
     let label: String
+    var icon: ScrubIconKind? = nil
     let value: Double
     let range: ClosedRange<Double>
     let step: Double
+    var scrubSensitivity: Double = 0.003
+    var fineSensitivity: Double = 0.001
+    var coarseStep: Double = 0.05
     let decimals: ClosedRange<Int>
     var suffix: String? = nil
     var compact = false
     let finish: MacBookFinish
     let onPaste: (String) -> Bool
     let onChange: (Double) -> Void
+    var onEnd: () -> Void = {}
+
+    @State private var isScrubbing = false
 
     var body: some View {
         EditorField(
@@ -842,23 +977,48 @@ private struct NumericField: View {
             suffix: suffix,
             compact: compact,
             numeric: true,
+            isActive: isScrubbing,
             finish: finish,
+            leadingBadge: {
+                if let icon {
+                    ScrubIconBadge(
+                        kind: icon,
+                        value: value,
+                        range: range,
+                        step: step,
+                        sensitivity: scrubSensitivity,
+                        fineSensitivity: fineSensitivity,
+                        coarseStep: coarseStep,
+                        finish: finish,
+                        onScrubChange: onChange,
+                        onScrubEnd: onEnd,
+                        isScrubbing: $isScrubbing
+                    )
+                }
+            },
             onEdit: { text in
                 if onPaste(text) { return true }
-                if let typed = Double(text), range.contains(typed), typed != value { onChange(typed) }
+                if let typed = Double(text), range.contains(typed), typed != value {
+                    onChange(typed)
+                    onEnd()
+                }
                 return false
             },
             onCommit: { text in
                 guard let typed = Double(text), typed.isFinite else { return }
                 let clamped = min(range.upperBound, max(range.lowerBound, typed))
-                if clamped != value { onChange(clamped) }
+                if clamped != value {
+                    onChange(clamped)
+                    onEnd()
+                }
             },
             onNudge: { steps in
                 let next = ((value + steps * step) * 10_000).rounded() / 10_000
                 onChange(min(range.upperBound, max(range.lowerBound, next)))
+                onEnd()
             }
         )
-        .frame(height: compact ? 20 : 24)
+        .frame(height: compact ? 22 : 24)
     }
 
     private var formatted: String {
@@ -868,22 +1028,23 @@ private struct NumericField: View {
             text.removeLast()
             extra -= 1
         }
-        // Compact channels fit four characters, so long values display rounded (the stored value stays exact)
         if compact, text.count > 4 { text = String(format: "%.0f", value) }
         if text.hasSuffix(".") { text.removeLast() }
         return Double(text) == 0 && text.hasPrefix("-") ? String(text.dropFirst()) : text
     }
 }
 
-private struct EditorField: View {
+private struct EditorField<Badge: View>: View {
     let text: String
     var placeholder = ""
     let label: String
     var suffix: String? = nil
     var compact = false
     var numeric = false
+    var isActive = false
     let finish: MacBookFinish
     var warning: String? = nil
+    let leadingBadge: () -> Badge
     /// Called on every edit. Return true when the text was consumed as a pasted curve.
     let onEdit: (String) -> Bool
     var onCommit: (String) -> Void = { _ in }
@@ -892,14 +1053,47 @@ private struct EditorField: View {
 
     @State private var isFocused = false
 
+    init(
+        text: String,
+        placeholder: String = "",
+        label: String,
+        suffix: String? = nil,
+        compact: Bool = false,
+        numeric: Bool = false,
+        isActive: Bool = false,
+        finish: MacBookFinish,
+        warning: String? = nil,
+        @ViewBuilder leadingBadge: @escaping () -> Badge,
+        onEdit: @escaping (String) -> Bool,
+        onCommit: @escaping (String) -> Void = { _ in },
+        onSubmit: @escaping () -> Void = {},
+        onNudge: ((Double) -> Void)? = nil
+    ) {
+        self.text = text
+        self.placeholder = placeholder
+        self.label = label
+        self.suffix = suffix
+        self.compact = compact
+        self.numeric = numeric
+        self.isActive = isActive
+        self.finish = finish
+        self.warning = warning
+        self.leadingBadge = leadingBadge
+        self.onEdit = onEdit
+        self.onCommit = onCommit
+        self.onSubmit = onSubmit
+        self.onNudge = onNudge
+    }
+
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 3) {
+            leadingBadge()
             NativeTextField(
                 text: text,
                 placeholder: placeholder,
                 label: label,
                 alignment: compact ? .center : .left,
-                fontSize: compact ? 10.5 : 11,
+                fontSize: compact ? 10.5 : 10.5,
                 numeric: numeric,
                 finish: finish,
                 isFocused: $isFocused,
@@ -910,7 +1104,7 @@ private struct EditorField: View {
             )
             if let suffix {
                 Text(suffix)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10))
                     .foregroundStyle(finish.secondaryInk)
             }
             if let warning {
@@ -920,14 +1114,50 @@ private struct EditorField: View {
                     .fixedSize()
             }
         }
-        .padding(.horizontal, compact ? 2 : 8)
+        .padding(.leading, numeric ? 4 : 8)
+        .padding(.trailing, numeric ? 5 : 8)
         .frame(maxHeight: .infinity)
         .background(
             RecessedWell(
                 finish: finish,
                 cornerRadius: compact ? 5 : 7,
-                highlight: isFocused || warning != nil ? finish.accentColor : nil
+                highlight: isFocused || isActive || warning != nil ? finish.primaryInk.opacity(0.32) : nil
             )
+        )
+    }
+}
+
+extension EditorField where Badge == EmptyView {
+    init(
+        text: String,
+        placeholder: String = "",
+        label: String,
+        suffix: String? = nil,
+        compact: Bool = false,
+        numeric: Bool = false,
+        isActive: Bool = false,
+        finish: MacBookFinish,
+        warning: String? = nil,
+        onEdit: @escaping (String) -> Bool,
+        onCommit: @escaping (String) -> Void = { _ in },
+        onSubmit: @escaping () -> Void = {},
+        onNudge: ((Double) -> Void)? = nil
+    ) {
+        self.init(
+            text: text,
+            placeholder: placeholder,
+            label: label,
+            suffix: suffix,
+            compact: compact,
+            numeric: numeric,
+            isActive: isActive,
+            finish: finish,
+            warning: warning,
+            leadingBadge: { EmptyView() },
+            onEdit: onEdit,
+            onCommit: onCommit,
+            onSubmit: onSubmit,
+            onNudge: onNudge
         )
     }
 }

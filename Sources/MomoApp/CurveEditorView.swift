@@ -785,8 +785,8 @@ private enum ScrubIconKind {
     case x1, y1, x2, y2, duration, stiffness, damping, mass, velocity
 }
 
-/// Crisp vector glyph inside the left side of each numeric pill; hover shows horizontal resize cursor,
-/// dragging left/right adjusts the value smoothly and finely (Option = ultra-fine, Shift = coarse snaps).
+/// Crisp vector glyph inside the left side of each numeric pill with a generous hitbox and real AppKit
+/// `NSCursor.resizeLeftRight` (`↔`) cursor tracking + smooth global horizontal scrubbing.
 private struct ScrubIconBadge: View {
     let kind: ScrubIconKind
     let value: Double
@@ -801,64 +801,33 @@ private struct ScrubIconBadge: View {
     @Binding var isScrubbing: Bool
 
     @State private var isHovered = false
-    @State private var dragStartValue: Double? = nil
 
     var body: some View {
-        iconGlyph
-            .foregroundStyle(isScrubbing ? finish.primaryInk : (isHovered ? finish.primaryInk.opacity(0.85) : finish.secondaryInk.opacity(0.82)))
-            .frame(width: badgeWidth, height: 22)
-            .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering != isHovered {
-                    isHovered = hovering
-                    if hovering {
-                        NSCursor.resizeLeftRight.push()
-                    } else if !isScrubbing {
-                        NSCursor.pop()
-                    }
-                }
-            }
-            .onDisappear {
-                if isHovered || isScrubbing {
-                    NSCursor.pop()
-                }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { gesture in
-                        if dragStartValue == nil {
-                            NSApp.keyWindow?.makeFirstResponder(nil)
-                            dragStartValue = value
-                            if !isScrubbing {
-                                isScrubbing = true
-                                if !isHovered { NSCursor.resizeLeftRight.push() }
-                            }
-                        }
-                        guard let start = dragStartValue else { return }
-                        let mods = NSEvent.modifierFlags
-                        let rate = mods.contains(.option) ? fineSensitivity : sensitivity
-                        let raw = start + Double(gesture.translation.width) * rate
-                        let activeStep = mods.contains(.shift) ? coarseStep : (mods.contains(.option) ? min(step, fineSensitivity) : step)
-                        let snapped = activeStep > 0 ? (raw / activeStep).rounded() * activeStep : raw
-                        let clamped = min(range.upperBound, max(range.lowerBound, (snapped * 10_000).rounded() / 10_000))
-                        if clamped != value {
-                            onScrubChange(clamped)
-                        }
-                    }
-                    .onEnded { _ in
-                        dragStartValue = nil
-                        let wasScrubbing = isScrubbing
-                        isScrubbing = false
-                        if !isHovered { NSCursor.pop() }
-                        if wasScrubbing { onScrubEnd() }
-                    }
+        ZStack {
+            iconGlyph
+                .foregroundStyle(isScrubbing ? finish.primaryInk : (isHovered ? finish.primaryInk.opacity(0.92) : finish.secondaryInk.opacity(0.84)))
+                .allowsHitTesting(false)
+
+            ScrubHitView(
+                value: value,
+                range: range,
+                step: step,
+                sensitivity: sensitivity,
+                fineSensitivity: fineSensitivity,
+                coarseStep: coarseStep,
+                onHoverChange: { hovering in isHovered = hovering },
+                onScrubStateChange: { scrubbing in isScrubbing = scrubbing },
+                onScrubChange: onScrubChange,
+                onScrubEnd: onScrubEnd
             )
+        }
+        .frame(width: badgeWidth, height: 24)
     }
 
     private var badgeWidth: CGFloat {
         switch kind {
-        case .x1, .y1, .x2, .y2: return 17
-        case .duration, .stiffness, .damping, .mass, .velocity: return 16
+        case .x1, .y1, .x2, .y2: return 22
+        case .duration, .stiffness, .damping, .mass, .velocity: return 24
         }
     }
 
@@ -943,6 +912,133 @@ private struct ScrubIconBadge: View {
                 ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
             }
             .frame(width: 13, height: 13)
+        }
+    }
+}
+
+/// Real AppKit cursor-rect & mouse-tracking view so `NSCursor.resizeLeftRight` (`↔`) works reliably
+/// inside a floating NSPanel even right beside an NSTextField, and tracks smoothly across the full screen.
+private struct ScrubHitView: NSViewRepresentable {
+    let value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let sensitivity: Double
+    let fineSensitivity: Double
+    let coarseStep: Double
+    let onHoverChange: (Bool) -> Void
+    let onScrubStateChange: (Bool) -> Void
+    let onScrubChange: (Double) -> Void
+    let onScrubEnd: () -> Void
+
+    func makeNSView(context: Context) -> ScrubNSView { ScrubNSView() }
+
+    func updateNSView(_ view: ScrubNSView, context: Context) {
+        view.value = value
+        view.range = range
+        view.step = step
+        view.sensitivity = sensitivity
+        view.fineSensitivity = fineSensitivity
+        view.coarseStep = coarseStep
+        view.onHoverChange = onHoverChange
+        view.onScrubStateChange = onScrubStateChange
+        view.onScrubChange = onScrubChange
+        view.onScrubEnd = onScrubEnd
+    }
+
+    final class ScrubNSView: NSView {
+        var value: Double = 0
+        var range: ClosedRange<Double> = 0...1
+        var step: Double = 0.01
+        var sensitivity: Double = 0.003
+        var fineSensitivity: Double = 0.001
+        var coarseStep: Double = 0.05
+        var onHoverChange: ((Bool) -> Void)?
+        var onScrubStateChange: ((Bool) -> Void)?
+        var onScrubChange: ((Double) -> Void)?
+        var onScrubEnd: (() -> Void)?
+
+        private var trackingArea: NSTrackingArea?
+        private var dragStartMouseX: CGFloat = 0
+        private var dragStartValue: Double = 0
+        private var isDragging = false
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let existing = trackingArea {
+                removeTrackingArea(existing)
+            }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+            window?.invalidateCursorRects(for: self)
+        }
+
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+
+        override func cursorUpdate(with event: NSEvent) {
+            NSCursor.resizeLeftRight.set()
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            super.mouseEntered(with: event)
+            onHoverChange?(true)
+            NSCursor.resizeLeftRight.set()
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            super.mouseExited(with: event)
+            onHoverChange?(false)
+            if !isDragging {
+                NSCursor.arrow.set()
+            }
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            window?.makeFirstResponder(nil)
+            isDragging = true
+            dragStartMouseX = NSEvent.mouseLocation.x
+            dragStartValue = value
+            onScrubStateChange?(true)
+            NSCursor.resizeLeftRight.set()
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard isDragging else { return }
+            NSCursor.resizeLeftRight.set()
+            let dx = Double(NSEvent.mouseLocation.x - dragStartMouseX)
+            let mods = event.modifierFlags
+            let rate = mods.contains(.option) ? fineSensitivity : sensitivity
+            let raw = dragStartValue + dx * rate
+            let activeStep = mods.contains(.shift) ? coarseStep : (mods.contains(.option) ? min(step, fineSensitivity) : step)
+            let snapped = activeStep > 0 ? (raw / activeStep).rounded() * activeStep : raw
+            let clamped = min(range.upperBound, max(range.lowerBound, (snapped * 10_000).rounded() / 10_000))
+            if clamped != value {
+                value = clamped
+                onScrubChange?(clamped)
+            }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard isDragging else { return }
+            isDragging = false
+            onScrubStateChange?(false)
+            onScrubEnd?()
+            let local = convert(event.locationInWindow, from: nil)
+            if bounds.contains(local) {
+                NSCursor.resizeLeftRight.set()
+            } else {
+                NSCursor.arrow.set()
+            }
         }
     }
 }
@@ -1086,7 +1182,7 @@ private struct EditorField<Badge: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 1) {
             leadingBadge()
             NativeTextField(
                 text: text,
@@ -1114,7 +1210,7 @@ private struct EditorField<Badge: View>: View {
                     .fixedSize()
             }
         }
-        .padding(.leading, numeric ? 4 : 8)
+        .padding(.leading, numeric ? 1 : 8)
         .padding(.trailing, numeric ? 5 : 8)
         .frame(maxHeight: .infinity)
         .background(

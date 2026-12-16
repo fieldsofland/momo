@@ -252,12 +252,16 @@ public final class HUDController: NSObject {
                 case .pushToTalkUp:
                     self.state.endPushToTalk()
                 case .openMenu:
-                    self.captureFrontmostAppIfExternal()
-                    self.followActiveScreenIfNeeded(forceImmediate: true)
-                    self.panel?.orderFrontRegardless()
-                    self.state.openMenu()
-                    self.panel?.makeKey()
-                    NSApp.activate(ignoringOtherApps: true)
+                    if self.state.phase == .menu {
+                        self.state.enterStandby()
+                    } else {
+                        self.captureFrontmostAppIfExternal()
+                        self.followActiveScreenIfNeeded(forceImmediate: true)
+                        self.panel?.orderFrontRegardless()
+                        self.state.openMenu()
+                        self.panel?.makeKey()
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
                 case .lockEngaged:
                     self.captureFrontmostAppIfExternal()
                     self.followActiveScreenIfNeeded(forceImmediate: true)

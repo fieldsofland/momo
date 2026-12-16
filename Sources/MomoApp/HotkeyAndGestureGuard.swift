@@ -349,10 +349,11 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         return Unmanaged.passUnretained(event)
     }
 
-    // MARK: - Chord Trigger (Control + ~): Instant Push-to-Talk + Double-Tap Opens Menu
+    // MARK: - Timed Chord Trigger (Control + ~): Hold (>= 180ms) Opens Draw, Quick Tap Toggles Presets
+
+    private let holdThresholdSeconds: TimeInterval = 0.18
 
     private func handleChordDown() {
-        let now = ProcessInfo.processInfo.systemUptime
         var ev: TriggerEvent? = nil
 
         lock.lock()
@@ -360,19 +361,30 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             isLocked = false
             isTriggerDown = false
             pushToTalkActivated = false
+            pendingHoldWork?.cancel()
+            pendingHoldWork = nil
             ev = .lockReleased
-        } else if now - lastQuickTapTime < 0.34 {
-            // Double-tap Control + ~ opens Presets & Menu cleanly!
-            lastQuickTapTime = 0
-            isTriggerDown = false
-            pushToTalkActivated = false
-            ev = .openMenu
         } else if !isTriggerDown {
             isTriggerDown = true
-            pushToTalkActivated = true
+            pushToTalkActivated = false
             usedOtherKeyWhileHolding = false
-            lastQuickTapTime = now
-            ev = .pushToTalkDown
+
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let shouldFire = self.isTriggerDown && !self.usedOtherKeyWhileHolding && !self.isLocked && !self.pushToTalkActivated
+                if shouldFire {
+                    self.pushToTalkActivated = true
+                }
+                let cb = self.onEvent
+                self.lock.unlock()
+                if shouldFire {
+                    cb?(.pushToTalkDown)
+                }
+            }
+            pendingHoldWork?.cancel()
+            pendingHoldWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + holdThresholdSeconds, execute: work)
         }
         let cb = onEvent
         lock.unlock()
@@ -385,9 +397,17 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         lock.lock()
         let wasDown = isTriggerDown
         isTriggerDown = false
-        if wasDown && !isLocked && pushToTalkActivated {
-            pushToTalkActivated = false
-            ev = .pushToTalkUp
+        pendingHoldWork?.cancel()
+        pendingHoldWork = nil
+
+        if wasDown && !isLocked {
+            if pushToTalkActivated {
+                pushToTalkActivated = false
+                ev = .pushToTalkUp
+            } else if !usedOtherKeyWhileHolding {
+                // Released before hold threshold -> quick tap toggles Presets drawer!
+                ev = .openMenu
+            }
         }
         let cb = onEvent
         lock.unlock()
@@ -395,13 +415,13 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         if let ev { cb?(ev) }
     }
 
-    // MARK: - Solo Modifier / Hold ~ Trigger
+    // MARK: - Solo Modifier / Hold ~ Trigger (Hold Opens Draw, Quick Tap Toggles Presets)
 
     private func handleModifierHoldChange(isDown: Bool, delay: TimeInterval) {
-        let now = ProcessInfo.processInfo.systemUptime
         var immediateEvent: TriggerEvent? = nil
 
         lock.lock()
+        let activeChoice = hotkey
         if isDown && !isTriggerDown {
             isTriggerDown = true
             usedOtherKeyWhileHolding = false
@@ -409,13 +429,9 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
 
             if isLocked {
                 isLocked = false
-                immediateEvent = .lockReleased
-            } else if now - lastQuickTapTime < 0.32 {
-                // Double-tap opens Presets & Menu
-                lastQuickTapTime = 0
                 pendingHoldWork?.cancel()
                 pendingHoldWork = nil
-                immediateEvent = .openMenu
+                immediateEvent = .lockReleased
             } else {
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
@@ -432,7 +448,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 }
                 pendingHoldWork?.cancel()
                 pendingHoldWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(delay, holdThresholdSeconds), execute: work)
             }
         } else if !isDown && isTriggerDown {
             isTriggerDown = false
@@ -443,8 +459,9 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 if pushToTalkActivated {
                     pushToTalkActivated = false
                     immediateEvent = .pushToTalkUp
-                } else if !usedOtherKeyWhileHolding {
-                    lastQuickTapTime = now
+                } else if !usedOtherKeyWhileHolding && activeChoice != .holdTilde {
+                    // Quick clean tap of Left Control / Left Option toggles Presets (Hold ~ lets quick tap type `~` normally)
+                    immediateEvent = .openMenu
                 }
             }
         }

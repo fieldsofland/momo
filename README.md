@@ -20,7 +20,7 @@ swift build -c release
 
 ### Controls
 - **Hold `Control + ~` (`⌃~`):** Left-hand Push-to-Talk capture (right hand glides naturally on the trackpad). Release to refine, preview, and auto-paste straight into your active text box.
-- **Double-Tap `Control + ~`:** Opens the **Presets** & finish/hotkey menu. Click any preset to immediately paste it.
+- **Tap `Control + ~`:** Toggles the **Presets** & finish/hotkey drawer. Click any preset to immediately paste it.
 - **`Control + ~` + `Space`:** Hands-Free Lock for independent two-hand multi-finger animation.
 - **`Space`:** Redo cleanly.
 - **`Escape`:** Immediate fail-safe unlock and collapse.

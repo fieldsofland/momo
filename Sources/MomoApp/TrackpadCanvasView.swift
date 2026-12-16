@@ -68,19 +68,19 @@ public struct TrackpadCanvasView: View {
                 DragGesture(minimumDistance: 2)
                     .onChanged { value in
                         let nx = max(0, min(1, value.location.x / max(1, geo.size.width)))
-                        let ny = 1.0 - max(0, min(1, value.location.y / max(1, geo.size.height)))
+                        let ny = max(0, min(1, value.location.y / max(1, geo.size.height)))
                         state.injectPointerDrag(normalizedPoint: CGPoint(x: nx, y: ny), isEnded: false)
                     }
                     .onEnded { value in
                         let nx = max(0, min(1, value.location.x / max(1, geo.size.width)))
-                        let ny = 1.0 - max(0, min(1, value.location.y / max(1, geo.size.height)))
+                        let ny = max(0, min(1, value.location.y / max(1, geo.size.height)))
                         state.injectPointerDrag(normalizedPoint: CGPoint(x: nx, y: ny), isEnded: true)
                     }
             )
         }
     }
 
-    // MARK: - Inset Hardware Coordinate Mapping (Flips y=0 Bottom -> Screen Top cleanly without rim clipping)
+    // MARK: - Inset Hardware Coordinate Mapping (TrackpadCapture already maps y=0 top -> y=1 bottom)
 
     private func mapPadPoint(x: Double, y: Double, size: CGSize) -> CGPoint {
         let padX: CGFloat = 24
@@ -90,7 +90,7 @@ public struct TrackpadCanvasView: View {
         let uh = max(1, size.height - padTop - padBottom)
         return CGPoint(
             x: padX + CGFloat(x) * uw,
-            y: padTop + CGFloat(1.0 - y) * uh
+            y: padTop + CGFloat(y) * uh
         )
     }
 

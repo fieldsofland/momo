@@ -1,14 +1,14 @@
 import SwiftUI
 import AppKit
 
-// MARK: - Orbit Brand Mark (14 pt Companion Icon for Standby Pill & Menu Bar)
+// MARK: - Orbit Brand Mark (Machined Silver Companion Icon for Standby Pill & Menu Bar)
 
 public struct OrbitMarkView: View {
     public let finish: MacBookFinish?
     public let size: CGFloat
     public let monochrome: Bool
 
-    public init(finish: MacBookFinish? = nil, size: CGFloat = 14, monochrome: Bool = false) {
+    public init(finish: MacBookFinish? = nil, size: CGFloat = 15, monochrome: Bool = false) {
         self.finish = finish
         self.size = size
         self.monochrome = monochrome
@@ -16,35 +16,97 @@ public struct OrbitMarkView: View {
 
     public var body: some View {
         Canvas { ctx, sz in
+            let s = min(sz.width, sz.height)
             let cx = sz.width * 0.5
             let cy = sz.height * 0.5
-            let rx = sz.width * 0.38
-            let ry = sz.height * 0.225
-            let ringStroke = max(1.15, sz.width * 0.095)
-            let orbR = max(1.35, sz.width * 0.115)
-
-            ctx.translateBy(x: cx, y: cy)
-            ctx.rotate(by: .degrees(-32))
-
-            let track = Path(ellipseIn: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
-            let ringColor: Color = monochrome
-                ? Color.primary
-                : (finish?.primaryInk.opacity(0.68) ?? Color.white.opacity(0.72))
-            ctx.stroke(track, with: .color(ringColor), style: StrokeStyle(lineWidth: ringStroke, lineCap: .round))
-
-            let warmOrb = Path(ellipseIn: CGRect(x: rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2))
-            let coolOrb = Path(ellipseIn: CGRect(x: -rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2))
 
             if monochrome {
-                ctx.fill(warmOrb, with: .color(.primary))
-                ctx.fill(coolOrb, with: .color(.primary))
-            } else if finish?.isLightFinish == true {
-                ctx.fill(warmOrb, with: .color(Color(red: 0.56, green: 0.40, blue: 0.24)))
-                ctx.fill(coolOrb, with: .color(Color(red: 0.28, green: 0.34, blue: 0.42)))
-            } else {
-                ctx.fill(warmOrb, with: .color(Color(red: 1.00, green: 0.85, blue: 0.64)))
-                ctx.fill(coolOrb, with: .color(Color(red: 0.76, green: 0.91, blue: 1.00)))
+                let rx = s * 0.38
+                let ry = s * 0.225
+                let ringStroke = max(1.15, s * 0.095)
+                let orbR = max(1.35, s * 0.115)
+                ctx.translateBy(x: cx, y: cy)
+                ctx.rotate(by: .degrees(-32))
+                let track = Path(ellipseIn: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
+                ctx.stroke(track, with: .color(.primary), style: StrokeStyle(lineWidth: ringStroke, lineCap: .round))
+                ctx.fill(Path(ellipseIn: CGRect(x: rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2)), with: .color(.primary))
+                ctx.fill(Path(ellipseIn: CGRect(x: -rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2)), with: .color(.primary))
+                return
             }
+
+            // Machined Silver squircle tile (1:1 miniature of Option C AppIcon)
+            let tileRect = CGRect(x: (sz.width - s) * 0.5, y: (sz.height - s) * 0.5, width: s, height: s)
+            let tilePath = Path(roundedRect: tileRect, cornerRadius: s * 0.25, style: .continuous)
+            ctx.fill(
+                tilePath,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 0.93, green: 0.94, blue: 0.95),
+                        Color(red: 0.78, green: 0.80, blue: 0.83),
+                        Color(red: 0.67, green: 0.69, blue: 0.73),
+                    ]),
+                    startPoint: CGPoint(x: tileRect.minX, y: tileRect.minY),
+                    endPoint: CGPoint(x: tileRect.maxX, y: tileRect.maxY)
+                )
+            )
+            ctx.stroke(tilePath, with: .color(Color.white.opacity(0.45)), lineWidth: 0.5)
+
+            // Recessed dark graphite orbital groove + silver center island
+            ctx.translateBy(x: cx, y: cy)
+            ctx.rotate(by: .degrees(-38))
+
+            let outerRx = s * 0.41
+            let outerRy = s * 0.23
+            let groovePath = Path(ellipseIn: CGRect(x: -outerRx, y: -outerRy, width: outerRx * 2, height: outerRy * 2))
+            ctx.fill(groovePath, with: .color(Color(red: 0.21, green: 0.22, blue: 0.24)))
+
+            let innerRx = s * 0.27
+            let innerRy = s * 0.13
+            let islandPath = Path(ellipseIn: CGRect(x: -innerRx, y: -innerRy, width: innerRx * 2, height: innerRy * 2))
+            ctx.fill(
+                islandPath,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 0.90, green: 0.91, blue: 0.93),
+                        Color(red: 0.72, green: 0.74, blue: 0.78),
+                    ]),
+                    startPoint: CGPoint(x: -innerRx, y: -innerRy),
+                    endPoint: CGPoint(x: innerRx, y: innerRy)
+                )
+            )
+
+            // Warm ivory-pearl sphere (top-right along orbit) + cool chrome-silver sphere (bottom-left)
+            let orbDist = s * 0.34
+            let orbR = max(1.35, s * 0.105)
+            let pearlCenter = CGPoint(x: orbDist, y: 0)
+            let pearlRect = CGRect(x: pearlCenter.x - orbR, y: pearlCenter.y - orbR, width: orbR * 2, height: orbR * 2)
+            ctx.fill(
+                Path(ellipseIn: pearlRect),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        Color(red: 1.00, green: 0.99, blue: 0.95),
+                        Color(red: 0.87, green: 0.84, blue: 0.76),
+                    ]),
+                    center: CGPoint(x: pearlCenter.x - orbR * 0.25, y: pearlCenter.y - orbR * 0.25),
+                    startRadius: 0,
+                    endRadius: orbR * 1.15
+                )
+            )
+
+            let chromeCenter = CGPoint(x: -orbDist, y: 0)
+            let chromeRect = CGRect(x: chromeCenter.x - orbR, y: chromeCenter.y - orbR, width: orbR * 2, height: orbR * 2)
+            ctx.fill(
+                Path(ellipseIn: chromeRect),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        Color(red: 0.95, green: 0.97, blue: 1.00),
+                        Color(red: 0.56, green: 0.62, blue: 0.70),
+                    ]),
+                    center: CGPoint(x: chromeCenter.x - orbR * 0.25, y: chromeCenter.y - orbR * 0.25),
+                    startRadius: 0,
+                    endRadius: orbR * 1.15
+                )
+            )
         }
         .frame(width: size, height: size)
     }

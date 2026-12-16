@@ -71,7 +71,7 @@ public struct HUDRootView: View {
 
     private func standbyPillContent(finish: MacBookFinish) -> some View {
         HStack(spacing: 7) {
-            OrbitMarkView(finish: finish, size: 13.5, monochrome: false)
+            OrbitMarkView(finish: finish, size: 15.5, monochrome: false)
 
             Text(state.hotkeyChoice.shortLabel)
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))

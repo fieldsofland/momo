@@ -219,7 +219,7 @@ public enum CurveFitters {
         let peakIdx = vels.indices.max { vels[$0] < vels[$1] } ?? 0
         let peakAt = curve[peakIdx].t
         let initVel = vels.prefix(3).reduce(0, +) / Double(max(1, min(3, vels.count)))
-        let hasInstantLaunch = (initVel >= peakVel * 0.44 && peakAt <= 0.20)
+        let hasInstantLaunch = (initVel >= peakVel * 0.62 && peakAt <= 0.16)
 
         func evalError(x1: Double, y1: Double, x2: Double, y2: Double) -> Double {
             var sumSq = 0.0
@@ -297,27 +297,27 @@ public enum CurveFitters {
                 family: "Ease Out",
                 x1: x1, y1: y1, x2: x2, y2: 1.0,
                 rmse: evalError(x1: x1, y1: y1, x2: x2, y2: 1.0),
-                priorityBonus: 0.012
+                priorityBonus: 0.004
             ))
         }
 
         // 3. Ease In (Tangential start y1 = 0.0, full pull-right handle up to 0.94 for accelerating exits)
         do {
             let res = CurveMath.nelderMead(
-                initial: [0.72, 0.92, 0.08],
-                step: [0.14, 0.08, 0.08],
+                initial: [0.55, 0.94, 0.25],
+                step: [0.16, 0.08, 0.20],
                 maxIterations: 180,
                 tolerance: 1e-5
             ) { p in
-                let x1 = max(0.35, min(0.94, p[0]))
-                let x2 = max(0.72, min(0.98, p[1]))
-                let y2 = max(0.00, min(0.20, p[2]))
+                let x1 = max(0.32, min(0.95, p[0]))
+                let x2 = max(0.72, min(1.00, p[1]))
+                let y2 = max(0.00, min(0.92, p[2]))
                 let pen = (abs(p[0] - x1) + abs(p[1] - x2) + abs(p[2] - y2)) * 4.0
                 return evalError(x1: x1, y1: 0.0, x2: x2, y2: y2) + pen
             }
-            let x1 = max(0.35, min(0.94, res.params[0]))
-            let x2 = max(0.72, min(0.98, res.params[1]))
-            let y2 = max(0.00, min(0.20, res.params[2]))
+            let x1 = max(0.32, min(0.95, res.params[0]))
+            let x2 = max(0.72, min(1.00, res.params[1]))
+            let y2 = max(0.00, min(0.92, res.params[2]))
             candidates.append(Candidate(
                 family: "Ease In",
                 x1: x1, y1: 0.0, x2: x2, y2: y2,
@@ -541,27 +541,32 @@ public enum CurveFitters {
 
         if isFloorBounceShape && cleanedExtrema.count >= 3 {
             // TRUE SYMMETRIC GRAVITY BOUNCE PHYSICS (#18):
-            // Extract peak heights h_k = (1.0 - peakVal) above the floor (1.0), enforce monotonically decaying bounce
-            // heights, and allocate exact physical arch durations proportional to sqrt(h_k) with perfect
+            // Find the FIRST floor impact (>= 0.85) so any initial finger rest/wind-up before the first drop
+            // never distorts the true rebound heights!
+            // Then extract each post-impact rebound peak height h_k = (1.0 - peakVal), enforce gentle
+            // physical decay, and allocate exact arch durations proportional to sqrt(h_k) with perfect
             // Angle of Incidence === Angle of Reflection symmetry: y(u) = 1.0 - h_k * (1 - (2u - 1)^2)!
             // Result: ZERO hold at floor, MAXIMUM equal impact & rebound velocity, smooth weightless apex!
-            var peakHeights: [Double] = []
-            for kf in cleanedExtrema {
-                if kf.value < 0.85 {
-                    let h = max(0.08, min(1.0, 1.0 - kf.value))
-                    peakHeights.append(h)
+            let firstFloorIdx = cleanedExtrema.firstIndex(where: { $0.t > 0.05 && $0.value >= 0.85 }) ?? 1
+            var hopHeights: [Double] = []
+            if firstFloorIdx + 1 < cleanedExtrema.count {
+                for kf in cleanedExtrema[(firstFloorIdx + 1)...] {
+                    if kf.value < 0.88 {
+                        let h = max(0.06, min(0.92, 1.0 - kf.value))
+                        hopHeights.append(h)
+                    }
                 }
             }
-            if peakHeights.isEmpty { peakHeights = [1.0, 0.48, 0.22] }
-            // Ensure clean physical restitution decay (each hop <= 0.72 * previous hop)
-            for i in 1..<peakHeights.count {
-                if peakHeights[i] > peakHeights[i - 1] * 0.78 {
-                    peakHeights[i] = peakHeights[i - 1] * 0.62
+            if hopHeights.isEmpty { hopHeights = [0.56, 0.30, 0.14] }
+            // Ensure clean physical restitution decay (each hop <= 0.85 * previous hop)
+            for i in 1..<hopHeights.count {
+                if hopHeights[i] > hopHeights[i - 1] * 0.85 {
+                    hopHeights[i] = hopHeights[i - 1] * 0.72
                 }
             }
-            // Start with an initial drop from 0.0 -> floor 1.0, followed by symmetric rebounding arches!
+            // Initial drop from top (0.0 -> floor 1.0), followed by symmetric rebounding arches!
             let dropWeight = sqrt(1.0) * 0.5
-            let hopWeights = peakHeights.dropFirst().map { sqrt($0) }
+            let hopWeights = hopHeights.map { sqrt($0) }
             let totalWeight = dropWeight + hopWeights.reduce(0, +)
 
             var cursorT = 0.0
@@ -576,7 +581,7 @@ public enum CurveFitters {
             cursorT += dropSpan
 
             // Each rebounding bounce arch: exact symmetric parabola (angle of incidence == angle of reflection!)
-            for h in peakHeights.dropFirst() {
+            for h in hopHeights {
                 let hopSpan = sqrt(h) / max(1e-5, totalWeight)
                 let hopSteps = 12
                 for s in 0..<hopSteps {
@@ -830,7 +835,7 @@ public enum CurveFitters {
                     // Find sharpest peak within k..k+2
                     var bestK = k
                     var bestAng = turnDeg
-                    for m in (k + 1)...min(eqCount - 6, k + 2) {
+                    for m in (k + 1)..<min(eqCount - 5, k + 3) {
                         let a1x = eqX[m] - eqX[m - 2], a1y = eqY[m] - eqY[m - 2]
                         let a2x = eqX[m + 2] - eqX[m], a2y = eqY[m + 2] - eqY[m]
                         let al1 = hypot(a1x, a1y), al2 = hypot(a2x, a2y)
@@ -997,10 +1002,18 @@ public enum CurveFitters {
         var smoothedPoints: [PathKeyframe2D] = []
         smoothedPoints.reserveCapacity(sampleCount)
         for i in 0..<sampleCount {
-            let prev = max(0, i - 1)
-            let next = min(sampleCount - 1, i + 1)
-            let spanSteps = Double(max(1, next - prev))
-            let spd = hypot(smoothX[next] - smoothX[prev], smoothY[next] - smoothY[prev]) / (spanSteps * dtSec)
+            // Use true scalar arc-speed ds/dt (average of incoming & outgoing step lengths) so sharp V-bounce cusps
+            // report PEAK impact/rebound speed instead of vector cancellation between p[i-1] and p[i+1]!
+            let spd: Double
+            if i == 0 {
+                spd = hypot(smoothX[1] - smoothX[0], smoothY[1] - smoothY[0]) / dtSec
+            } else if i == sampleCount - 1 {
+                spd = hypot(smoothX[i] - smoothX[i - 1], smoothY[i] - smoothY[i - 1]) / dtSec
+            } else {
+                let dIn = hypot(smoothX[i] - smoothX[i - 1], smoothY[i] - smoothY[i - 1])
+                let dOut = hypot(smoothX[i + 1] - smoothX[i], smoothY[i + 1] - smoothY[i])
+                spd = 0.5 * (dIn + dOut) / dtSec
+            }
             let u = rawPoints[i].t
             smoothedPoints.append(PathKeyframe2D(
                 t: u,
@@ -1178,13 +1191,16 @@ public enum CurveFitters {
         let maxCentroidDrift = zip(centroidsX, centroidsY).map { hypot($0 - baseX, $1 - baseY) }.max() ?? 0
         let suppressMinorDrift = maxCentroidDrift < 0.085
 
-        // Fit clean tangential easing curves directly onto scale(t) and rotation(t) so 2-finger transforms
-        // animate with silky Quad/Instant/Soft-Spring motion instead of raw finger jitter!
+        // Fit clean tangential easing curves directly onto LINEAR finger separation (so log compression never
+        // distorts the user's actual hand acceleration profile at t=0!) and onto rotation(t)!
         let endScale = scales.last ?? 1.0
         let scaleDelta = endScale - 1.0
+        let distDelta = (distances.last ?? rawBaseDist) - rawBaseDist
         var scaleCurve: BezierFit? = nil
         if abs(scaleDelta) > 0.06 {
-            let normScales = scales.map { ($0 - 1.0) / scaleDelta }
+            let normScales = abs(distDelta) > 1e-4
+                ? distances.map { ($0 - rawBaseDist) / distDelta }
+                : scales.map { ($0 - 1.0) / scaleDelta }
             let pts = SignalProcessor.resample1D(timesNorm: timesNorm, values: normScales, count: 48)
             scaleCurve = fitBezier(to: pts)
         }

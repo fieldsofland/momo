@@ -35,7 +35,7 @@ public final class CurveEditorModel: ObservableObject {
     @Published public var activeHandle: Handle? = nil
     @Published public var saveError: String? = nil
 
-    @Published public var isLooping: Bool = true
+    @Published public var isLooping: Bool = false
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var cycleStart: Date = .distantPast
 

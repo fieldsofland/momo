@@ -503,7 +503,8 @@ public final class MomoState: ObservableObject {
         }.max() ?? 0.0
 
         let isIntentional = (frames.count >= 6 && spanMs >= 45 && maxTravel >= 0.028) || (tracks.count >= 2 && frames.count >= 5)
-        guard isIntentional else {
+        guard isIntentional,
+              let analysis = MotionAnalyzer.analyze(frames: frames, preferredContext: nil, timeScale: 1.0) else {
             currentTakeFrames.removeAll(keepingCapacity: true)
             liveTrails = [:]
             activeTouches = []
@@ -512,11 +513,7 @@ public final class MomoState: ObservableObject {
             liveElapsedMs = 0
             phase = triggeredViaPushToTalk && !isPushToTalkHeld && !isOneShotCapture ? .standby : .armed
             syncHardwareAndTimersForPhase()
-            return
-        }
-
-        guard let analysis = MotionAnalyzer.analyze(frames: frames, preferredContext: nil, timeScale: 1.0) else {
-            phase = .armed
+            updateSystemSuppression()
             return
         }
 

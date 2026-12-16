@@ -1,4 +1,5 @@
 import Foundation
+import MomoCore
 import AppKit
 import SwiftUI
 
@@ -118,34 +119,11 @@ public enum ScreenAnchor: String, Codable, CaseIterable, Sendable {
     }
 
     public static func loadSaved() -> ScreenAnchor {
-        let url = configURL()
-        guard let data = try? Data(contentsOf: url),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-              let raw = dict["anchor"],
-              let saved = ScreenAnchor(rawValue: raw) else {
-            return .bottomRight
-        }
-        return saved
+        MomoConfig.string(for: "anchor").flatMap(Self.init(rawValue:)) ?? .bottomRight
     }
 
     public func save() {
-        let url = Self.configURL()
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var dict: [String: String] = [:]
-        if let data = try? Data(contentsOf: url),
-           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
-            dict = existing
-        }
-        dict["anchor"] = rawValue
-        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]) {
-            try? data.write(to: url, options: .atomic)
-        }
-    }
-
-    private static func configURL() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".momo/config.json")
+        try? MomoConfig.update(["anchor": rawValue])
     }
 }
 

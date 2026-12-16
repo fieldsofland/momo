@@ -8,8 +8,9 @@ public enum HUDPhase: Equatable {
     case armed         // Pure MacBook trackpad ready for finger touch
     case recording     // Live capture on trackpad glass
     case confirmed     // Brief clean replay + "Pasted" confirmation (Space to Redo, auto-collapses after push-to-talk)
-    case menu          // Clean Presets & settings drawer (opened via double-tap hotkey or clicking pill)
-    case editor        // Easing & Spring curve editor (opened from the Presets drawer)
+    case menu          // Clean Curves drawer (opened via tap hotkey or clicking pill)
+    case editor        // Easing & Spring curve editor (opened from the Curves drawer)
+    case settings      // Settings panel (Delivery, Format, Finish, Trigger, Permissions)
 }
 
 public enum MotionCurves {
@@ -38,18 +39,24 @@ public final class MomoState: ObservableObject {
     @Published public var hotkeyChoice: HotkeyChoice = HotkeyChoice.loadSaved()
     @Published public var finish: MacBookFinish = MacBookFinish.detectDefault()
     @Published public var anchor: ScreenAnchor = ScreenAnchor.loadSaved()
+    @Published public var preferences = MomoPreferences.load()
     @Published public var isHoveringPill: Bool = false
 
     public var visibleCardSize: CGSize {
         switch phase {
         case .standby:
-            return CGSize(width: isHoveringPill ? 148 : 96, height: 28)
+            if !copyFeedbackLabel.isEmpty {
+                return CGSize(width: 98, height: 28)
+            }
+            return CGSize(width: isHoveringPill ? 98 : 44, height: 28)
         case .armed, .recording, .confirmed:
             return CGSize(width: 356, height: 234)
         case .menu:
             return CGSize(width: 272, height: 286)
         case .editor:
             return CGSize(width: 356, height: 336)
+        case .settings:
+            return CGSize(width: 288, height: 316)
         }
     }
 
@@ -76,12 +83,14 @@ public final class MomoState: ObservableObject {
     @Published public var replayProgress: Double = 0
     @Published public var refineMorphProgress: Double = 0
     @Published public var specimenRevealProgress: Double = 0
-    @Published public var showConfirmCheck: Bool = false
-    @Published public var checkDrawProgress: Double = 0
+    @Published public var copyFeedbackProgress: Double = 0
+    @Published public var copyFeedbackLabel = ""
+    @Published public var copiedPresetId: String?
+    private var feedbackTask: Task<Void, Never>?
 
     public let isOneShotCapture: Bool
     public var onCommit: ((MotionAnalysis) -> Void)?
-    public var onPasteJSONIntoActiveApp: ((MotionAnalysis, _ collapseAfter: Bool) -> Bool)?
+    var onDeliverOutput: ((MotionAnalysis, OutputDeliveryMode) -> OutputDeliveryMode?)?
     public var onHotkeyChanged: ((HotkeyChoice) -> Void)?
     public var onCancel: (() -> Void)?
     public var onSuppressionChanged: ((Bool) -> Void)?
@@ -139,6 +148,7 @@ public final class MomoState: ObservableObject {
     }
 
     public func stopHardwareCapture() {
+        clearCopyFeedback()
         autoCollapseTask?.cancel()
         finishTimer?.invalidate()
         finishTimer = nil
@@ -186,7 +196,16 @@ public final class MomoState: ObservableObject {
         }
     }
 
+    public func openSettings() {
+        clearCopyFeedback()
+        refreshAccessibilityStatus()
+        phase = .settings
+        syncHardwareAndTimersForPhase()
+        updateSystemSuppression()
+    }
+
     public func openMenu() {
+        clearCopyFeedback()
         autoCollapseTask?.cancel()
         finishTimer?.invalidate()
         finishTimer = nil
@@ -216,6 +235,7 @@ public final class MomoState: ObservableObject {
     }
 
     public func armForNewTake(requireCleanRelease: Bool = true) {
+        clearCopyFeedback()
         autoCollapseTask?.cancel()
         finishTimer?.invalidate()
         finishTimer = nil
@@ -251,8 +271,7 @@ public final class MomoState: ObservableObject {
         if isOneShotCapture {
             onCancel?()
         } else {
-            phase = .standby
-            syncHardwareAndTimersForPhase()
+            enterStandby()
         }
     }
 
@@ -262,6 +281,10 @@ public final class MomoState: ObservableObject {
         isPushToTalkHeld = false
         finishTimer?.invalidate()
         finishTimer = nil
+        if phase != .standby && !copyFeedbackLabel.isEmpty {
+            // Carry the current frame into the pill without drawing the check a second time.
+            runCopyFeedback(remaining: 0.70)
+        }
         phase = .standby
         syncHardwareAndTimersForPhase()
         updateSystemSuppression()
@@ -270,7 +293,7 @@ public final class MomoState: ObservableObject {
     // MARK: - Pointer Fallback Inside Trackpad
 
     public func injectPointerDrag(normalizedPoint: CGPoint, isEnded: Bool) {
-        if phase == .standby || phase == .confirmed || phase == .menu {
+        if phase == .standby || phase == .confirmed || phase == .menu || phase == .settings {
             triggeredViaPushToTalk = false
             armForNewTake(requireCleanRelease: false)
         }
@@ -293,7 +316,7 @@ public final class MomoState: ObservableObject {
         }
     }
 
-    // MARK: - Presets (Click -> Instant Preview + Paste JSON!)
+    // MARK: - Presets
 
     public func pickAndPastePreset(_ preset: MotionPreset) {
         autoCollapseTask?.cancel()
@@ -310,13 +333,7 @@ public final class MomoState: ObservableObject {
             return
         }
 
-        let pasted = onPasteJSONIntoActiveApp?(analysis, true) ?? false
-        didAutoPaste = pasted
-        statusLine = pasted ? "\(preset.name) / Pasted" : "\(preset.name) / Copied JSON"
-        phase = .confirmed
-        resetReplayClock()
-        syncHardwareAndTimersForPhase()
-        scheduleCollapse(after: 1.15)
+        deliver(analysis, presetId: preset.id)
     }
 
     public func saveLastTakeAsPreset() {
@@ -511,34 +528,12 @@ public final class MomoState: ObservableObject {
         let store = TakeStore()
         _ = try? store.save(analysis)
 
-        // Always copy clean 1-line motion chip (never wrecks your prompt!) while full JSON lives in ~/.momo/takes/
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(analysis.promptReference, forType: .string)
-
-        if isOneShotCapture {
-            statusLine = "\(primaryLabel(for: analysis)) / \(Int(round(analysis.timing.scaledDurationMs))) ms"
-            phase = .confirmed
-            resetReplayClock()
-            syncHardwareAndTimersForPhase()
-            updateSystemSuppression()
-            return
-        }
-
-        // Wispr Flow behavior: refine -> morph -> copy & auto-paste readable chip straight into focused text box!
-        let label = primaryLabel(for: analysis)
-        let dur = Int(round(analysis.timing.scaledDurationMs))
-        if autoPasteImmediately, let pasted = onPasteJSONIntoActiveApp?(analysis, triggeredViaPushToTalk) {
-            didAutoPaste = pasted
-            statusLine = pasted ? "\(label) / \(dur) ms / Pasted" : "\(label) / \(dur) ms / Copied"
-        } else {
-            didAutoPaste = false
-            statusLine = "\(label) / \(dur) ms / Copied"
-        }
-
         phase = .confirmed
         resetReplayClock()
         syncHardwareAndTimersForPhase()
         updateSystemSuppression()
+        deliver(analysis, allowPaste: autoPasteImmediately && !isOneShotCapture)
+        guard !isOneShotCapture else { return }
 
         // Let the user watch the magic morph + contextual specimen replay smoothly before folding back to micro-pill
         if triggeredViaPushToTalk {
@@ -552,7 +547,7 @@ public final class MomoState: ObservableObject {
             onSuppressionChanged?(false)
             onCommit?(analysis)
         } else {
-            _ = onPasteJSONIntoActiveApp?(analysis, true)
+            deliver(analysis)
             enterStandby()
         }
     }
@@ -578,6 +573,54 @@ public final class MomoState: ObservableObject {
         }
     }
 
+    // MARK: - Output Feedback
+
+    private func deliver(_ analysis: MotionAnalysis, allowPaste: Bool = true, presetId: String? = nil) {
+        clearCopyFeedback()
+        let mode = allowPaste ? preferences.deliveryMode : .copyOnly
+        guard let result = onDeliverOutput?(analysis, mode) else {
+            statusLine = "Couldn’t copy motion"
+            return
+        }
+        didAutoPaste = result == .autoPaste
+        copyFeedbackLabel = didAutoPaste ? "Pasted" : "Copied"
+        copiedPresetId = presetId
+        statusLine = "\(primaryLabel(for: analysis)) / \(Int(round(analysis.timing.scaledDurationMs))) ms / \(copyFeedbackLabel)"
+        runCopyFeedback(remaining: presetId == nil ? 0.96 : 0.56)
+    }
+
+    private func runCopyFeedback(remaining: TimeInterval) {
+        feedbackTask?.cancel()
+        let start = ProcessInfo.processInfo.systemUptime
+        let initial = copyFeedbackProgress
+        feedbackTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self {
+                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                let progress = min(1, initial + elapsed / MotionCurves.clipboardDuration)
+                if self.copyFeedbackProgress != progress { self.copyFeedbackProgress = progress }
+                if elapsed >= remaining {
+                    if self.phase == .menu && self.copiedPresetId != nil {
+                        self.enterStandby()
+                    } else {
+                        self.clearCopyFeedback()
+                    }
+                    return
+                }
+                let delay = progress < 1 ? 1.0 / 120 : remaining - elapsed
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    private func clearCopyFeedback() {
+        feedbackTask?.cancel()
+        feedbackTask = nil
+        guard !copyFeedbackLabel.isEmpty else { return }
+        copyFeedbackLabel = ""
+        copiedPresetId = nil
+        copyFeedbackProgress = 0
+    }
+
     // MARK: - Helpers & Low-CPU Gating
 
     private func scheduleCollapse(after seconds: TimeInterval) {
@@ -593,7 +636,7 @@ public final class MomoState: ObservableObject {
     private func syncHardwareAndTimersForPhase() {
         if phase != .editor { editor.stopPreview() }
         switch phase {
-        case .standby, .menu, .editor:
+        case .standby, .menu, .editor, .settings:
             capture.stop()
             isHardwareTrackpadActive = false
             stopReplayClock()
@@ -634,8 +677,6 @@ public final class MomoState: ObservableObject {
         replayProgress = 0
         refineMorphProgress = 0
         specimenRevealProgress = 0
-        showConfirmCheck = false
-        checkDrawProgress = 0
     }
 
     private func tickReplayClock() {
@@ -645,17 +686,6 @@ public final class MomoState: ObservableObject {
         // Phase 1 (0.04 -> 0.40s): Pure luminous light sweep straightening raw stroke into fitted curve along arc length
         let rawMorph = min(1.0, max(0.0, (elapsed - 0.04) / 0.36))
         refineMorphProgress = CurveMath.evalCubicBezier(x: rawMorph, x1: 0.28, y1: 0.08, x2: 0.24, y2: 1.0)
-
-        // FactMachine animated checkmark morph inside recessed duration capsule (0.10 -> 0.95s, draws over 200ms)
-        if !isOneShotCapture {
-            let shouldShow = elapsed >= 0.10 && elapsed < 0.98
-            if showConfirmCheck != shouldShow { showConfirmCheck = shouldShow }
-            let rawChk = min(1.0, max(0.0, (elapsed - 0.14) / 0.20))
-            checkDrawProgress = CurveMath.evalCubicBezier(x: rawChk, x1: 0.32, y1: 0.0, x2: 0.15, y2: 1.0)
-        } else {
-            showConfirmCheck = false
-            checkDrawProgress = 0
-        }
 
         // Phase 2 (0.34 -> 0.64s): Contextual visual specimen fades in cleanly as guide recedes
         let rawReveal = min(1.0, max(0.0, (elapsed - 0.34) / 0.30))

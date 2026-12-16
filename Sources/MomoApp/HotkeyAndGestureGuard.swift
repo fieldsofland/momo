@@ -1,4 +1,5 @@
 import Foundation
+import MomoCore
 import AppKit
 import ApplicationServices
 
@@ -30,34 +31,11 @@ public enum HotkeyChoice: String, Codable, CaseIterable, Sendable, Identifiable 
     }
 
     public static func loadSaved() -> HotkeyChoice {
-        let url = configURL()
-        guard let data = try? Data(contentsOf: url),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-              let raw = dict["hotkey"],
-              let choice = HotkeyChoice(rawValue: raw) else {
-            return .controlTilde
-        }
-        return choice
+        MomoConfig.string(for: "hotkey").flatMap(Self.init(rawValue:)) ?? .controlTilde
     }
 
     public func save() {
-        let url = Self.configURL()
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var dict: [String: String] = [:]
-        if let data = try? Data(contentsOf: url),
-           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
-            dict = existing
-        }
-        dict["hotkey"] = rawValue
-        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]) {
-            try? data.write(to: url, options: .atomic)
-        }
-    }
-
-    private static func configURL() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".momo/config.json")
+        try? MomoConfig.update(["hotkey": rawValue])
     }
 }
 
@@ -79,6 +57,8 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var suppressSystemGestures = false
+    private var cursorLocked = false
+    private var lockedCursorLocation: CGPoint? = nil
     private var hudWindowFrame: CGRect = .zero
 
     private var hotkey: HotkeyChoice = HotkeyChoice.loadSaved()
@@ -119,9 +99,48 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     }
 
     public func setSuppressingSystemGestures(_ enabled: Bool) {
+        var shouldLockNow = false
+        var shouldUnlockNow = false
+        var restorePos: CGPoint? = nil
+
         lock.lock()
         suppressSystemGestures = enabled
+        if enabled && !cursorLocked {
+            cursorLocked = true
+            lockedCursorLocation = CGEvent(source: nil)?.location
+            shouldLockNow = true
+        } else if !enabled && cursorLocked {
+            cursorLocked = false
+            restorePos = lockedCursorLocation
+            lockedCursorLocation = nil
+            shouldUnlockNow = true
+        }
         lock.unlock()
+
+        if shouldLockNow {
+            CGAssociateMouseAndMouseCursorPosition(boolean_t(0))
+        } else if shouldUnlockNow {
+            if let pos = restorePos {
+                CGWarpMouseCursorPosition(pos)
+            }
+            CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+        }
+    }
+
+    private func releasePointerLockImmediately() {
+        lock.lock()
+        let wasLocked = cursorLocked
+        let restorePos = lockedCursorLocation
+        cursorLocked = false
+        lockedCursorLocation = nil
+        lock.unlock()
+
+        if wasLocked {
+            if let pos = restorePos {
+                CGWarpMouseCursorPosition(pos)
+            }
+            CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+        }
     }
 
     public func setLocked(_ locked: Bool) {
@@ -189,7 +208,10 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         lock.lock()
         pendingHoldWork?.cancel()
         pendingHoldWork = nil
+        suppressSystemGestures = false
         lock.unlock()
+
+        releasePointerLockImmediately()
 
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
@@ -229,6 +251,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 pendingHoldWork = nil
                 let cb = onEvent
                 lock.unlock()
+                releasePointerLockImmediately()
                 if wasActive {
                     cb?(.escapePressed)
                     return nil
@@ -325,7 +348,6 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         // Suppress trackpad gestures / scroll / cursor drift ONLY while actively recording
         lock.lock()
         let shouldSuppress = suppressSystemGestures
-        let hudRect = hudWindowFrame
         lock.unlock()
 
         if shouldSuppress {
@@ -335,13 +357,6 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 return nil
             }
             if type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged {
-                if let mainHeight = NSScreen.screens.first?.frame.height {
-                    let pt = event.location
-                    let cocoaPt = CGPoint(x: pt.x, y: mainHeight - pt.y)
-                    if hudRect.contains(cocoaPt) {
-                        return Unmanaged.passUnretained(event)
-                    }
-                }
                 return nil
             }
         }
@@ -472,6 +487,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     }
 
     deinit {
+        releasePointerLockImmediately()
         stop()
     }
 }

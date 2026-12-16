@@ -1082,6 +1082,48 @@ final class MotionAnalysisTests: XCTestCase {
         }
     }
 
+    func testStraightHorizontalAndVerticalSwipesWithSkinRecoilStayEasing() throws {
+        let aspect = 15780.0 / 9780.0
+        func swipeWithRecoil(dx: Double, dy: Double, moveMs: Double, recoilMs: Double, recoilFrac: Double) -> [TrackpadFrame] {
+            let total = moveMs + recoilMs
+            let count = Int((total / 8.0).rounded())
+            return (0...count).map { i in
+                let t = Double(i) * 8.0
+                let p: Double
+                if t <= moveMs {
+                    let u = t / moveMs
+                    p = CurveMath.evalCubicBezier(x: u, x1: 0.45, y1: 0.0, x2: 0.20, y2: 1.0)
+                } else {
+                    // Natural fingertip skin-shear recoil on glass: ~2.6% backward drift while resting before lift
+                    let r = min(1.0, (t - moveMs) / recoilMs)
+                    p = 1.0 - recoilFrac * sin(Double.pi * min(1.0, r * 0.85))
+                }
+                let x = 0.2 + dx * p
+                let y = 0.8 + dy * p
+                return TrackpadFrame(
+                    tMs: t,
+                    touches: [TouchSample(id: 1, tMs: t, x: x, y: y, size: 1.0)],
+                    padAspectRatio: aspect
+                )
+            }
+        }
+
+        // Horizontal right, vertical up, and vertical down — all with 2.6% fingertip recoil over 160 ms
+        let cases: [(String, Double, Double)] = [
+            ("horizontal", 0.60, 0.0),
+            ("vertical-up", 0.0, -0.60),
+            ("vertical-down", 0.0, 0.55)
+        ]
+        for (label, dx, dy) in cases {
+            let frames = swipeWithRecoil(dx: dx, dy: dy, moveMs: 300, recoilMs: 160, recoilFrac: 0.026)
+            let result = try XCTUnwrap(MotionAnalyzer.analyze(frames: frames), label)
+            XCTAssertEqual(result.detectedKind, .easing, label)
+            XCTAssertEqual(result.recommendedModel, .bezier, label)
+            XCTAssertLessThan(result.fits.bezier.rmse, 0.03, label)
+            XCTAssertLessThan(result.timing.scaledDurationMs, 360, "\(label) should trim the dead skin-recoil tail")
+        }
+    }
+
     // MARK: - Helpers
 
     /// A drawn bounce replaces the 2D path, so it needs a floor and a fit that explains the height.

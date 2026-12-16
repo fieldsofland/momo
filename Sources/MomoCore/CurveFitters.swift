@@ -337,7 +337,7 @@ public enum CurveFitters {
                     let sum = residualSquared + leftSquared * y1 * y1 + rightSquared * y2 * y2
                         + 2 * (cross * y1 * y2 + leftResidual * y1 + rightResidual * y2)
                     let error = sqrt(max(0, sum))
-                    if overlapping && error > 0.025 { continue }
+                    if overlapping && error > 0.05 { continue }
                     let movingEnds = (y1 == 0 ? 0.0 : 1.0) + (y2 == 1 ? 0.0 : 1.0)
                     // Preserve the fastest sustained interval, using the
                     // same rounded handles that playback will consume.

@@ -704,6 +704,60 @@ public enum SignalProcessor {
             startIdx = nearestIndex(start)
             endIdx = nearestIndex(end)
         }
+        // Trim fingertip skin-shear recoil at the end of a brisk swipe: when a finger stops on glass,
+        // the pad often relaxes 1% to 3.8% backward over 60+ ms (well below a real >=4.5% spring overshoot).
+        if !slowDrag, extent >= 0.15, peakSpeed >= 1.5, endIdx - startIdx >= 8 {
+            let s0 = samples[startIdx]
+            let sEnd = samples[endIdx]
+            let netX = sEnd.x - s0.x
+            let netY = sEnd.y - s0.y
+            let netLen = hypot(netX, netY)
+            if netLen >= extent * 0.70,
+               let peakIdx = (startIdx...endIdx).max(by: { speeds[$0] < speeds[$1] }) {
+                let ux = netX / netLen
+                let uy = netY / netLen
+                let endProj = (sEnd.x - s0.x) * ux + (sEnd.y - s0.y) * uy
+                let maxStrokeProj = (startIdx...endIdx).reduce(endProj) { best, idx in
+                    max(best, (samples[idx].x - s0.x) * ux + (samples[idx].y - s0.y) * uy)
+                }
+                let maxRecoilRadius = max(0.006, extent * 0.038)
+                let minRecoilOvershoot = extent * 0.008
+                let tailSpeedCap = max(0.30, peakSpeed * 0.12)
+                let stopSpeedCap = max(0.25, peakSpeed * 0.08)
+
+                // Never trim a real spring's quiet final oscillation ring (>=4.2% overshoot anywhere in the stroke)
+                let isMicroRecoilOnly = (maxStrokeProj - endProj) < netLen * 0.042
+
+                // Walk backward from endIdx while samples remain inside the slow micro-recoil zone
+                var zoneStart = endIdx
+                while isMicroRecoilOnly, zoneStart > peakIdx {
+                    let prev = samples[zoneStart - 1]
+                    let distEnd = hypot(prev.x - sEnd.x, prev.y - sEnd.y)
+                    if distEnd > maxRecoilRadius || speeds[zoneStart - 1] > tailSpeedCap {
+                        break
+                    }
+                    zoneStart -= 1
+                }
+                if zoneStart > peakIdx,
+                   sEnd.tMs - samples[zoneStart].tMs >= 60.0 {
+                    // Find the stopping apex (furthest forward point past sEnd inside the recoil zone)
+                    var apexIdx = zoneStart
+                    var apexProj = (samples[zoneStart].x - s0.x) * ux + (samples[zoneStart].y - s0.y) * uy
+                    for i in zoneStart...endIdx {
+                        let proj = (samples[i].x - s0.x) * ux + (samples[i].y - s0.y) * uy
+                        if proj > apexProj {
+                            apexProj = proj
+                            apexIdx = i
+                        }
+                    }
+                    if apexProj - endProj >= minRecoilOvershoot,
+                       sEnd.tMs - samples[apexIdx].tMs >= 60.0,
+                       speeds[apexIdx] <= stopSpeedCap {
+                        endIdx = apexIdx
+                    }
+                }
+            }
+        }
         guard endIdx - startIdx >= 3 else {
             return (samples, 0, 0)
         }

@@ -493,4 +493,44 @@ final class PresetEditorAndMCPTests: XCTestCase {
         XCTAssertEqual((deleted["deleted"] as? [String: Any])?["name"] as? String, "Hero Text Lift")
         XCTAssertTrue(try call("delete_recipe", ["name": "Hero Text Lift"]).isError)
     }
+
+    func testUniversalStaggerScalesFromTwoToOneHundredItemsAndCoversAllSubjects() throws {
+        let spec = StaggerSpec(stepMs: 100, maxTotalDelayMs: 600, order: .reading, capStrategy: .compress)
+
+        // Small counts keep exact 100ms steps
+        XCTAssertEqual(spec.delayMs(index: 1, count: 2), 100, accuracy: 0.01)
+        XCTAssertEqual(spec.delayMs(index: 3, count: 4), 300, accuracy: 0.01)
+        XCTAssertEqual(spec.delayMs(index: 5, count: 6), 500, accuracy: 0.01)
+
+        // Larger counts compress smoothly inside the 600ms total cap
+        for count in [8, 10, 100] {
+            let first = spec.delayMs(index: 0, count: count)
+            let last = spec.delayMs(index: count - 1, count: count)
+            XCTAssertEqual(first, 0, accuracy: 0.01)
+            XCTAssertEqual(last, 600, accuracy: 0.01, "Count \(count) should cap cleanly at 600ms")
+        }
+
+        // Exported universal JSON must be count-agnostic (never hardcoding itemCount)
+        let rowStagger = try XCTUnwrap(RecipeStore.defaultStarterRecipes.first { $0.id == "rcp_row_stagger" })
+        let jsonData = Data(rowStagger.compactAgentJSON().utf8)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+        XCTAssertEqual(obj["schema"] as? String, "momo.motion/v1")
+        XCTAssertEqual(obj["subject"] as? String, "list")
+        XCTAssertNil(obj["itemCount"], "Universal motion spec must not hardcode itemCount")
+        let staggerObj = try XCTUnwrap(obj["stagger"] as? [String: Any])
+        XCTAssertEqual(staggerObj["maxTotalDelayMs"] as? Int, 600)
+        XCTAssertEqual(staggerObj["capStrategy"] as? String, "compress")
+
+        // Every predetermined subject can be added cleanly via MCP
+        for subject in MotionSubject.allCases {
+            let reply = try XCTUnwrap(callJSON("add_recipe", [
+                "name": "Test \(subject.label)",
+                "subject": subject.rawValue,
+                "durationMs": 300
+            ]) as? [String: Any])
+            let saved = try XCTUnwrap(reply["recipe"] as? [String: Any])
+            XCTAssertEqual(saved["subject"] as? String, subject.rawValue)
+            XCTAssertNil(saved["itemCount"])
+        }
+    }
 }

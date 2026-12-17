@@ -412,11 +412,76 @@ public enum UISnapshotHarness {
         captureState(
             filename: "22_recipe_editor.png",
             title: "Motion Recipe Editor",
-            subtitle: "Create or customize staggers, text reveals, entrances, exits, sheets, and pops"
+            subtitle: "Pick any predetermined element, role, curve, and count-agnostic stagger"
         ) { state in
             state.phase = .recipeEditor
             state.recipeEditor.begin(editing: RecipeStore.defaultStarterRecipes.first, availableCurves: state.presets)
             state.forcedRecipePreviewPhase = 0.55
+        }
+
+        // 23-31. Predetermined Animatable Element Specimens (9 clean programmatic previews)
+        let subjectSamples: [(MotionSubject, String, Double)] = [
+            (.list, "rcp_row_stagger", 0.52),
+            (.text, "rcp_text_mask", 0.50),
+            (.card, "rcp_slide_entrance", 0.55),
+            (.grid, "rcp_grid_stagger", 0.52),
+            (.sheet, "rcp_sheet_rise", 0.58),
+            (.modal, "rcp_modal_pop", 0.65),
+            (.toast, "rcp_toast_drop", 0.62),
+            (.button, "rcp_button_press", 0.72),
+            (.tabs, "rcp_tab_slide", 0.52)
+        ]
+        for (idx, item) in subjectSamples.enumerated() {
+            let (subject, recipeId, phase) = item
+            let num = 23 + idx
+            let recipe = RecipeStore.defaultStarterRecipes.first(where: { $0.id == recipeId })
+                ?? MotionRecipe(id: "preview_\(subject.rawValue)", name: subject.label, subject: subject)
+            let stageW: CGFloat = 220
+            let stageH: CGFloat = 104
+            let preview = ZStack {
+                Color(red: 0.068, green: 0.071, blue: 0.084)
+                MotionRecipePreviewStage(
+                    recipe: recipe,
+                    finish: .spaceBlack,
+                    isAnimating: false,
+                    forcedPhase: phase
+                )
+                .padding(8)
+            }
+            .frame(width: stageW, height: stageH)
+            .environment(\.colorScheme, .dark)
+
+            let hosting = NSHostingView(rootView: preview)
+            hosting.frame = NSRect(x: 0, y: 0, width: stageW, height: stageH)
+            hosting.appearance = NSAppearance(named: .darkAqua)
+            let win = NSWindow(
+                contentRect: NSRect(x: -10000, y: -10000, width: stageW, height: stageH),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            win.isOpaque = true
+            win.appearance = NSAppearance(named: .darkAqua)
+            win.contentView = hosting
+            win.orderBack(nil)
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+            hosting.layoutSubtreeIfNeeded()
+
+            if let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(stageW * 2),
+                pixelsHigh: Int(stageH * 2),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ) {
+                rep.size = NSSize(width: stageW, height: stageH)
+                hosting.cacheDisplay(in: hosting.bounds, to: rep)
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    let fname = String(format: "%02d_subject_%@.png", num, subject.rawValue)
+                    try? png.write(to: outputDirectory.appendingPathComponent(fname))
+                    results.append(SnapshotSpec(filename: fname, title: "Element: \(subject.label)", subtitle: recipe.name))
+                }
+            }
+            win.orderOut(nil)
         }
 
         return results

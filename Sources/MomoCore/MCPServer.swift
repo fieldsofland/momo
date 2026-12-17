@@ -322,9 +322,11 @@ public final class MCPServer: @unchecked Sendable {
 
     private func recipePayload(_ recipe: MotionRecipe) -> [String: Any] {
         var payload: [String: Any] = [
+            "schema": "momo.motion/v1",
             "id": recipe.id,
             "name": recipe.name,
-            "kind": recipe.kind.rawValue,
+            "subject": recipe.subject.rawValue,
+            "role": recipe.role.rawValue,
             "direction": recipe.direction.rawValue,
             "curveName": recipe.curveName,
             "durationMs": decimal(recipe.durationMs, places: 0),
@@ -334,10 +336,25 @@ public final class MCPServer: @unchecked Sendable {
             "fromScale": decimal(recipe.fromScale, places: 2),
             "toScale": decimal(recipe.toScale, places: 2),
             "clippedMask": recipe.clippedMask,
-            "itemCount": recipe.itemCount,
-            "promptReference": recipe.promptReference
+            "promptReference": recipe.promptReference,
+            "principles": [
+                "preserveLayout": true,
+                "transformOnly": true,
+                "repeat": recipe.role == .emphasis ? "perInteraction" : "oncePerPresentation",
+                "reducedMotion": "instantFinalState"
+            ]
         ]
-        if let stagger = recipe.staggerMs { payload["staggerMs"] = decimal(stagger, places: 0) }
+        if let stagger = recipe.stagger, stagger.stepMs > 0 {
+            payload["staggerMs"] = decimal(stagger.stepMs, places: 0)
+            payload["stagger"] = [
+                "stepMs": decimal(stagger.stepMs, places: 0),
+                "maxTotalDelayMs": decimal(stagger.maxTotalDelayMs, places: 0),
+                "order": stagger.order.rawValue,
+                "capStrategy": stagger.capStrategy.rawValue,
+                "overflow": stagger.overflow,
+                "formula": stagger.formulaDescription
+            ]
+        }
         if let blur = recipe.blurPx { payload["blurPx"] = decimal(blur, places: 1) }
         if let b = recipe.bezier {
             payload["bezier"] = [b.x1, b.y1, b.x2, b.y2].map { decimal($0) }
@@ -352,11 +369,20 @@ public final class MCPServer: @unchecked Sendable {
         let name = (args["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw RecipeStoreError.emptyName }
         let id = (args["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let kindStr = (args["kind"] as? String ?? "entrance").trimmingCharacters(in: .whitespacesAndNewlines)
-        let kind = MotionRecipeKind(rawValue: kindStr)
-            ?? MotionRecipeKind.allCases.first { $0.rawValue.lowercased() == kindStr.lowercased() }
-            ?? .entrance
-        let dirStr = (args["direction"] as? String ?? (kind == .pop ? "none" : (kind == .exit ? "down" : "up"))).lowercased()
+
+        let legacyKind = (args["kind"] as? String).flatMap { raw in
+            MotionRecipeKind(rawValue: raw) ?? MotionRecipeKind.allCases.first { $0.rawValue.lowercased() == raw.lowercased() }
+        }
+        let subject = (args["subject"] as? String).flatMap { raw in
+            MotionSubject(rawValue: raw.lowercased())
+        } ?? legacyKind?.defaultSubject ?? .card
+        let role = (args["role"] as? String).flatMap { raw in
+            MotionRole(rawValue: raw.lowercased())
+        } ?? legacyKind?.defaultRole ?? (subject == .button ? .emphasis : (subject == .tabs ? .transition : .entrance))
+
+        let defaultDir: String = (subject == .modal || subject == .button) ? "none"
+            : (role == .exit || subject == .toast ? "down" : (subject == .tabs ? "right" : "up"))
+        let dirStr = (args["direction"] as? String ?? defaultDir).lowercased()
         let direction = MotionRecipeDirection(rawValue: dirStr) ?? .up
 
         func num(_ key: String) -> Double? {
@@ -390,29 +416,41 @@ public final class MCPServer: @unchecked Sendable {
             bezier = BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0)
         }
 
-        let defaultDuration: Double = kind == .exit ? 180 : (kind == .stagger ? 360 : 320)
-        let defaultStagger: Double? = (kind == .stagger) ? 100 : (kind == .textReveal ? 50 : nil)
-        let defaultItems = kind == .stagger ? 4 : (kind == .textReveal ? 3 : 1)
-        let defaultOffset: Double = kind == .pop ? 0 : (kind == .stagger ? 24 : 18)
+        let defaultDuration: Double = role == .exit ? 180 : (subject == .button ? 160 : (subject == .list ? 360 : 320))
+        let defaultStep: Double? = subject == .list ? 100 : (subject == .grid || subject == .text ? 55 : nil)
+        let stepMs = num("staggerMs") ?? defaultStep
+        let staggerSpec: StaggerSpec?
+        if let stepMs, stepMs > 0 {
+            let order = (args["staggerOrder"] as? String).flatMap { StaggerOrder(rawValue: $0) } ?? .reading
+            let capStrategy = (args["capStrategy"] as? String).flatMap { StaggerCapStrategy(rawValue: $0) } ?? .compress
+            let maxCap = num("maxTotalDelayMs") ?? max(stepMs, subject == .list ? 600 : 420)
+            staggerSpec = StaggerSpec(stepMs: stepMs, maxTotalDelayMs: maxCap, order: order, capStrategy: capStrategy)
+        } else {
+            staggerSpec = nil
+        }
+
+        let defaultOffset: Double = (subject == .modal || subject == .button || subject == .tabs) ? 0
+            : (subject == .sheet ? 36 : (subject == .list ? 24 : 18))
 
         return MotionRecipe(
             id: id,
             name: name,
-            kind: kind,
+            subject: subject,
+            role: role,
+            kind: legacyKind,
             direction: direction,
             curveName: resolvedCurveName,
             bezier: bezier,
             spring: spring,
             durationMs: num("durationMs") ?? defaultDuration,
-            staggerMs: num("staggerMs") ?? defaultStagger,
-            itemCount: (args["itemCount"] as? Int) ?? defaultItems,
+            stagger: staggerSpec,
             offsetPx: num("offsetPx") ?? defaultOffset,
-            fromOpacity: num("fromOpacity") ?? (kind == .exit ? 1 : 0),
-            toOpacity: num("toOpacity") ?? (kind == .exit ? 0 : 1),
-            fromScale: num("fromScale") ?? (kind == .pop ? 0.94 : 1),
-            toScale: num("toScale") ?? (kind == .exit ? 0.98 : 1),
+            fromOpacity: num("fromOpacity") ?? ((role == .exit || role == .emphasis || role == .transition) ? 1 : 0),
+            toOpacity: num("toOpacity") ?? (role == .exit ? 0 : (role == .emphasis ? 0.86 : 1)),
+            fromScale: num("fromScale") ?? (subject == .modal ? 0.94 : (subject == .grid || subject == .toast ? 0.96 : 1)),
+            toScale: num("toScale") ?? (role == .exit ? 0.98 : (subject == .button ? 0.96 : 1)),
             blurPx: num("blurPx"),
-            clippedMask: (args["clippedMask"] as? Bool) ?? (kind == .textReveal || kind == .sheet),
+            clippedMask: (args["clippedMask"] as? Bool) ?? (subject == .text || subject == .sheet),
             notes: args["notes"] as? String,
             source: args["source"] as? String
         )
@@ -588,7 +626,7 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "list_recipes",
-                "description": "List saved motion recipes (staggers, text reveals, entrances, exits, sheets, pops) shown on the Motion page in Momo.",
+                "description": "List saved universal motion recipes (momo.motion/v1) bound to Momo's 9 predetermined animatable elements (list, text, card, grid, sheet, modal, toast, button, tabs).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [String: Any]()
@@ -596,20 +634,23 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "add_recipe",
-                "description": "Add or update a reusable motion recipe (stagger, textReveal, entrance, exit, sheet, pop) in Momo. References a saved curve name or explicit cubic-bezier and appears live on the Motion page immediately.",
+                "description": "Add or update a universal motion principle bound to one of Momo's 9 predetermined animatable elements (list, text, card, grid, sheet, modal, toast, button, tabs) so it always renders a clean live preview. Stagger timing is count-agnostic and scales cleanly across 2 to 100+ items via stepMs and maxTotalDelayMs.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "name": ["type": "string", "description": "Motion recipe name in Title Case, e.g. \"Row Stagger\"."],
                         "id": ["type": "string", "description": "Optional id to update an existing recipe."],
-                        "kind": ["type": "string", "enum": ["stagger", "textReveal", "entrance", "exit", "sheet", "pop"]],
+                        "subject": ["type": "string", "enum": ["list", "text", "card", "grid", "sheet", "modal", "toast", "button", "tabs"], "description": "Predetermined UI element specimen shown in the preview."],
+                        "role": ["type": "string", "enum": ["entrance", "exit", "emphasis", "transition"], "description": "Behavioral role of the motion."],
                         "direction": ["type": "string", "enum": ["up", "down", "left", "right", "none"]],
                         "curveName": ["type": "string", "description": "Saved curve preset name (e.g. \"Dease 2\", \"Fast Slow Fast\")."],
                         "cubicBezier": ["type": "string", "description": "Optional explicit cubic-bezier(...) override."],
                         "bezier": ["type": "array", "items": ["type": "number"], "minItems": 4, "maxItems": 4],
                         "durationMs": ["type": "number"],
-                        "staggerMs": ["type": "number"],
-                        "itemCount": ["type": "integer"],
+                        "staggerMs": ["type": "number", "description": "Per-item step delay in ms for small counts."],
+                        "maxTotalDelayMs": ["type": "number", "description": "Maximum total stagger spread across any item count (2 to 100+)."],
+                        "staggerOrder": ["type": "string", "enum": ["reading", "reverse", "centerOut"]],
+                        "capStrategy": ["type": "string", "enum": ["compress", "clamp", "viewportOnly"]],
                         "offsetPx": ["type": "number"],
                         "fromOpacity": ["type": "number"],
                         "toOpacity": ["type": "number"],

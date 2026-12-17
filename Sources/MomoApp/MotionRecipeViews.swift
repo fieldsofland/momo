@@ -2,15 +2,13 @@ import SwiftUI
 import AppKit
 import MomoCore
 
-// MARK: - Live Programmatic Hover Preview Stage (Zero Video, Real Curve Math)
+// MARK: - Live Programmatic Preview Stage for All 9 Predetermined Animatable Elements
 
 /// Miniature 60fps programmatic motion preview driven by the recipe's exact easing curve,
-/// stagger delay, travel offset, opacity, scale, blur, and clip mask.
+/// universal count-agnostic stagger formula, travel offset, opacity, scale, blur, and clip mask.
 struct MotionRecipePreviewStage: View {
     let recipe: MotionRecipe
     let finish: MacBookFinish
-    /// When `isAnimating` is true (on hover or in the editor), loops cleanly at 60fps.
-    /// When `forcedPhase` is supplied (e.g. deterministic Retina snapshots), renders at that exact moment in `[0, 1]`.
     var isAnimating: Bool = true
     var forcedPhase: Double? = nil
 
@@ -18,7 +16,6 @@ struct MotionRecipePreviewStage: View {
 
     var body: some View {
         ZStack {
-            // Subtle recessed stage backdrop inside the etched glass tray
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(finish.isLightFinish ? Color.black.opacity(0.045) : Color.black.opacity(0.28))
                 .overlay(
@@ -34,7 +31,7 @@ struct MotionRecipePreviewStage: View {
                         let activeMs = max(160.0, recipe.totalCycleMs)
                         let elapsed = context.date.timeIntervalSince(startDate) * 1000.0
 
-                        if recipe.kind == .exit {
+                        if recipe.role == .exit {
                             // Resting hold -> graceful exit -> quiet empty pause -> soft fade back in
                             let restMs = 780.0
                             let emptyMs = 680.0
@@ -53,6 +50,25 @@ struct MotionRecipePreviewStage: View {
                                 let fade = CurveMath.evalCubicBezier(x: u, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
                                 stageContent(elapsedMs: 0)
                                     .opacity(fade)
+                            }
+                        } else if recipe.role == .emphasis || recipe.role == .transition {
+                            // Interactive micro-motion: rest -> forward -> hold -> return -> long calm pause
+                            let leadMs = 420.0
+                            let holdMs = 520.0
+                            let restMs = 1100.0
+                            let periodMs = leadMs + activeMs + holdMs + activeMs + restMs
+                            let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
+                            if modMs < leadMs {
+                                stageContent(elapsedMs: 0)
+                            } else if modMs < leadMs + activeMs {
+                                stageContent(elapsedMs: modMs - leadMs)
+                            } else if modMs < leadMs + activeMs + holdMs {
+                                stageContent(elapsedMs: activeMs)
+                            } else if modMs < leadMs + activeMs + holdMs + activeMs {
+                                let back = (leadMs + activeMs + holdMs + activeMs) - modMs
+                                stageContent(elapsedMs: back)
+                            } else {
+                                stageContent(elapsedMs: 0)
                             }
                         } else {
                             // Entrance plays -> calm 1.35s settled pause -> soft 200ms fade out -> 260ms breath -> repeat
@@ -75,8 +91,9 @@ struct MotionRecipePreviewStage: View {
                         }
                     }
                 } else {
-                    // Resting calm state: show final settled composition
-                    stageContent(elapsedMs: recipe.kind == .exit ? 0 : recipe.totalCycleMs)
+                    // Resting calm state: show clean settled composition
+                    let restMs: Double = (recipe.role == .exit || recipe.role == .emphasis) ? 0 : recipe.totalCycleMs
+                    stageContent(elapsedMs: restMs)
                 }
             }
             .id(recipe.id)
@@ -93,47 +110,55 @@ struct MotionRecipePreviewStage: View {
 
     @ViewBuilder
     private func stageContent(elapsedMs: Double) -> some View {
-        switch recipe.kind {
-        case .stagger:
-            staggerPreview(elapsedMs: elapsedMs)
-        case .textReveal:
-            textRevealPreview(elapsedMs: elapsedMs)
-        case .entrance:
-            cardMovePreview(elapsedMs: elapsedMs, isExit: false)
-        case .exit:
-            cardMovePreview(elapsedMs: elapsedMs, isExit: true)
+        switch recipe.subject {
+        case .list:
+            listRowsPreview(elapsedMs: elapsedMs)
+        case .text:
+            textLinesPreview(elapsedMs: elapsedMs)
+        case .card:
+            cardPreview(elapsedMs: elapsedMs)
+        case .grid:
+            gridTilesPreview(elapsedMs: elapsedMs)
         case .sheet:
             sheetPreview(elapsedMs: elapsedMs)
-        case .pop:
-            popPreview(elapsedMs: elapsedMs)
+        case .modal:
+            modalPreview(elapsedMs: elapsedMs)
+        case .toast:
+            toastPreview(elapsedMs: elapsedMs)
+        case .button:
+            buttonPreview(elapsedMs: elapsedMs)
+        case .tabs:
+            tabsPreview(elapsedMs: elapsedMs)
         }
     }
 
-    private func itemProgress(index: Int, elapsedMs: Double) -> Double {
-        let step = recipe.staggerMs ?? 0
-        let localMs = elapsedMs - Double(index) * step
+    private func itemProgress(index: Int, count: Int, elapsedMs: Double) -> Double {
+        let delay = recipe.stagger?.delayMs(index: index, count: count) ?? 0
+        let localMs = elapsedMs - delay
         guard localMs > 0 else { return 0 }
         let u = min(1.0, localMs / max(40.0, recipe.durationMs))
         return recipe.evaluate(at: u)
     }
 
-    private func scaledOffset(_ p: Double, isExit: Bool, cap: Double) -> CGSize {
+    private func scaledOffset(_ p: Double, cap: Double) -> CGSize {
         let dist = min(cap, recipe.offsetPx * 0.55)
         let vec = recipe.direction.offsetVector(distance: dist)
-        let factor = isExit ? p : (1.0 - p)
+        let factor = recipe.role == .exit ? p : (1.0 - p)
         return CGSize(width: vec.dx * factor, height: vec.dy * factor)
     }
 
-    private func staggerPreview(elapsedMs: Double) -> some View {
-        let count = recipe.previewItemCount
-        let widths: [CGFloat] = [118, 102, 112, 86, 98]
+    // MARK: - 1. Rows / List
+
+    private func listRowsPreview(elapsedMs: Double) -> some View {
+        let count = 4
+        let widths: [CGFloat] = [118, 98, 110, 84]
         return VStack(alignment: .leading, spacing: 4.5) {
             ForEach(0..<count, id: \.self) { idx in
-                let p = itemProgress(index: idx, elapsedMs: elapsedMs)
-                let off = scaledOffset(p, isExit: false, cap: 15)
+                let p = itemProgress(index: idx, count: count, elapsedMs: elapsedMs)
+                let off = scaledOffset(p, cap: 14)
                 let op = recipe.fromOpacity + (recipe.toOpacity - recipe.fromOpacity) * p
                 let sc = recipe.fromScale + (recipe.toScale - recipe.fromScale) * p
-                let blur = (recipe.blurPx ?? 0) * (1.0 - p) * 0.45
+                let blur = (recipe.blurPx ?? 0) * (recipe.role == .exit ? p : (1.0 - p)) * 0.45
 
                 HStack(spacing: 5) {
                     Circle()
@@ -141,7 +166,7 @@ struct MotionRecipePreviewStage: View {
                         .frame(width: 4.5, height: 4.5)
                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                         .fill(finish.primaryInk.opacity(idx == 0 ? 0.80 : 0.48))
-                        .frame(width: widths[idx % widths.count], height: 5.5)
+                        .frame(width: widths[idx], height: 5.5)
                 }
                 .scaleEffect(CGFloat(sc))
                 .offset(off)
@@ -152,15 +177,17 @@ struct MotionRecipePreviewStage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func textRevealPreview(elapsedMs: Double) -> some View {
+    // MARK: - 2. Text Lines
+
+    private func textLinesPreview(elapsedMs: Double) -> some View {
         let lines = ["Crafted Motion", "Measured Timing", "Zero Friction"]
-        let count = min(lines.count, max(2, recipe.previewItemCount))
+        let count = lines.count
         return VStack(alignment: .leading, spacing: 2.5) {
             ForEach(0..<count, id: \.self) { idx in
-                let p = itemProgress(index: idx, elapsedMs: elapsedMs)
-                let off = scaledOffset(p, isExit: false, cap: 14)
+                let p = itemProgress(index: idx, count: count, elapsedMs: elapsedMs)
+                let off = scaledOffset(p, cap: 14)
                 let op = recipe.fromOpacity + (recipe.toOpacity - recipe.fromOpacity) * p
-                let blur = (recipe.blurPx ?? 0) * (1.0 - p) * 0.55
+                let blur = (recipe.blurPx ?? 0) * (recipe.role == .exit ? p : (1.0 - p)) * 0.55
 
                 let textRow = Text(lines[idx])
                     .font(.system(size: idx == 0 ? 10.5 : 9.5, weight: idx == 0 ? .semibold : .regular))
@@ -182,21 +209,22 @@ struct MotionRecipePreviewStage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func cardMovePreview(elapsedMs: Double, isExit: Bool) -> some View {
-        let p = itemProgress(index: 0, elapsedMs: elapsedMs)
-        let off = scaledOffset(p, isExit: isExit, cap: 18)
+    // MARK: - 3. Card
+
+    private func cardPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let off = scaledOffset(p, cap: 16)
         let op = recipe.fromOpacity + (recipe.toOpacity - recipe.fromOpacity) * p
         let sc = recipe.fromScale + (recipe.toScale - recipe.fromScale) * p
-        let blur = (recipe.blurPx ?? 0) * (isExit ? p : (1.0 - p)) * 0.45
+        let blur = (recipe.blurPx ?? 0) * (recipe.role == .exit ? p : (1.0 - p)) * 0.45
 
         return ZStack {
-            // Subtle resting target outline so travel reads crisply
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(finish.primaryInk.opacity(0.11), style: StrokeStyle(lineWidth: 0.75, dash: [2.5, 2.5]))
-                .frame(width: 82, height: 32)
+                .frame(width: 84, height: 32)
 
             miniCardSurface
-                .frame(width: 82, height: 32)
+                .frame(width: 84, height: 32)
                 .scaleEffect(CGFloat(sc))
                 .offset(off)
                 .opacity(max(0, min(1, op)))
@@ -205,20 +233,57 @@ struct MotionRecipePreviewStage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: - 4. Tile Grid (3 x 2)
+
+    private func gridTilesPreview(elapsedMs: Double) -> some View {
+        let cols = 3
+        let rows = 2
+        let count = cols * rows
+        return VStack(spacing: 4.5) {
+            ForEach(0..<rows, id: \.self) { r in
+                HStack(spacing: 4.5) {
+                    ForEach(0..<cols, id: \.self) { c in
+                        let idx = r * cols + c
+                        let p = itemProgress(index: idx, count: count, elapsedMs: elapsedMs)
+                        let off = scaledOffset(p, cap: 11)
+                        let op = recipe.fromOpacity + (recipe.toOpacity - recipe.fromOpacity) * p
+                        let sc = recipe.fromScale + (recipe.toScale - recipe.fromScale) * p
+                        let blur = (recipe.blurPx ?? 0) * (recipe.role == .exit ? p : (1.0 - p)) * 0.4
+
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(finish.primaryInk.opacity(idx == 0 ? 0.34 : 0.18))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(finish.primaryInk.opacity(0.24), lineWidth: 0.6)
+                            )
+                            .frame(width: 28, height: 17)
+                            .scaleEffect(CGFloat(sc))
+                            .offset(off)
+                            .opacity(max(0, min(1, op)))
+                            .blur(radius: CGFloat(max(0, blur)))
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 5. Bottom Sheet
+
     private func sheetPreview(elapsedMs: Double) -> some View {
-        let p = itemProgress(index: 0, elapsedMs: elapsedMs)
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
         let travel = min(28.0, max(16.0, recipe.offsetPx * 0.7))
-        let yOff = travel * (1.0 - p)
+        let yOff = recipe.role == .exit ? travel * p : travel * (1.0 - p)
         let op = recipe.fromOpacity + (recipe.toOpacity - recipe.fromOpacity) * p
 
         return ZStack(alignment: .bottom) {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(finish.primaryInk.opacity(0.16), lineWidth: 0.75)
-                .frame(width: 78, height: 42)
+                .frame(width: 78, height: 44)
 
             VStack(spacing: 4) {
                 Capsule()
-                    .fill(finish.primaryInk.opacity(0.38))
+                    .fill(finish.primaryInk.opacity(0.42))
                     .frame(width: 16, height: 2)
                     .padding(.top, 4)
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -226,7 +291,7 @@ struct MotionRecipePreviewStage: View {
                     .frame(width: 44, height: 4)
                 Spacer(minLength: 0)
             }
-            .frame(width: 74, height: 26)
+            .frame(width: 74, height: 27)
             .background(
                 UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 4, bottomTrailingRadius: 4, topTrailingRadius: 6, style: .continuous)
                     .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.14 : 0.18))
@@ -239,28 +304,170 @@ struct MotionRecipePreviewStage: View {
             .opacity(max(0, min(1, op)))
             .padding(.bottom, 2)
         }
-        .frame(width: 78, height: 42)
+        .frame(width: 78, height: 44)
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func popPreview(elapsedMs: Double) -> some View {
-        let p = itemProgress(index: 0, elapsedMs: elapsedMs)
-        let sc = recipe.fromScale + (recipe.toScale - recipe.fromScale) * p
+    // MARK: - 6. Modal Dialog
+
+    private func modalPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let off = scaledOffset(p, cap: 12)
         let op = recipe.fromOpacity + (recipe.toOpacity - recipe.fromOpacity) * p
-        let blur = (recipe.blurPx ?? 0) * (1.0 - p) * 0.45
+        let sc = recipe.fromScale + (recipe.toScale - recipe.fromScale) * p
+        let blur = (recipe.blurPx ?? 0) * (recipe.role == .exit ? p : (1.0 - p)) * 0.45
 
         return ZStack {
+            // Outer miniature viewport frame with scrim dimming in sync
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(finish.primaryInk.opacity(0.11), style: StrokeStyle(lineWidth: 0.75, dash: [2.5, 2.5]))
-                .frame(width: 68, height: 32)
+                .fill(Color.black.opacity(0.22 * max(0, min(1, op))))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.15), lineWidth: 0.75)
+                )
+                .frame(width: 92, height: 46)
 
-            miniCardSurface
-                .frame(width: 68, height: 32)
-                .scaleEffect(CGFloat(sc))
-                .opacity(max(0, min(1, op)))
-                .blur(radius: CGFloat(max(0, blur)))
+            VStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.75))
+                    .frame(width: 34, height: 3.5)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.32))
+                    .frame(width: 46, height: 3)
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(finish.primaryInk.opacity(0.18))
+                        .frame(width: 18, height: 6)
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(finish.primaryInk.opacity(0.55))
+                        .frame(width: 18, height: 6)
+                }
+                .padding(.top, 1)
+            }
+            .frame(width: 62, height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.14 : 0.16))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(finish.primaryInk.opacity(0.32), lineWidth: 0.65)
+                    )
+            )
+            .scaleEffect(CGFloat(sc))
+            .offset(off)
+            .opacity(max(0, min(1, op)))
+            .blur(radius: CGFloat(max(0, blur)))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 7. Toast / Status Pill
+
+    private func toastPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let off = scaledOffset(p, cap: 14)
+        let op = recipe.fromOpacity + (recipe.toOpacity - recipe.fromOpacity) * p
+        let sc = recipe.fromScale + (recipe.toScale - recipe.fromScale) * p
+
+        return ZStack(alignment: .top) {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(finish.primaryInk.opacity(0.15), lineWidth: 0.75)
+                .frame(width: 96, height: 44)
+
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(finish.accentColor.opacity(0.9))
+                    .frame(width: 5, height: 5)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.82))
+                    .frame(width: 38, height: 3.5)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 16)
+            .background(
+                Capsule()
+                    .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.14 : 0.18))
+                    .overlay(Capsule().strokeBorder(finish.primaryInk.opacity(0.30), lineWidth: 0.6))
+            )
+            .padding(.top, 7)
+            .scaleEffect(CGFloat(sc))
+            .offset(off)
+            .opacity(max(0, min(1, op)))
+        }
+        .frame(width: 96, height: 44)
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 8. Tactile Button Press
+
+    private func buttonPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let targetScale = abs(recipe.toScale - recipe.fromScale) > 0.005 ? recipe.toScale : 0.95
+        let sc = recipe.fromScale + (targetScale - recipe.fromScale) * p
+        let op = recipe.fromOpacity + (recipe.toOpacity - recipe.fromOpacity) * p
+
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(finish.primaryInk.opacity(0.55))
+                .frame(width: 5, height: 5)
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(finish.primaryInk.opacity(0.85))
+                .frame(width: 34, height: 4)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 24)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.12 : 0.16))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.30 + p * 0.25), lineWidth: 0.7)
+                )
+        )
+        .scaleEffect(CGFloat(sc))
+        .opacity(max(0.2, min(1, op)))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 9. Segmented Tabs Indicator
+
+    private func tabsPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let segW: CGFloat = 34
+        let travel: CGFloat = segW * 2
+
+        return ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(finish.primaryInk.opacity(0.18))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.32), lineWidth: 0.6)
+                )
+                .frame(width: segW, height: 18)
+                .offset(x: CGFloat(p) * travel)
+
+            HStack(spacing: 0) {
+                ForEach(0..<3, id: \.self) { idx in
+                    let dist = abs(p * 2.0 - Double(idx))
+                    let active = max(0, 1.0 - dist)
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(finish.primaryInk.opacity(0.30 + active * 0.58))
+                        .frame(width: 16, height: 3.5)
+                        .frame(width: segW, height: 18)
+                }
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(finish.primaryInk.opacity(0.06))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.16), lineWidth: 0.65)
+                )
+        )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -291,22 +498,22 @@ struct MotionRecipePreviewStage: View {
     }
 }
 
-// MARK: - Crisp 24x14 Row Glyph for Each Motion Kind
+// MARK: - Crisp 24x14 Hairline Glyphs for All 9 Predetermined Subjects
 
 struct MotionRecipeGlyph: View {
-    let kind: MotionRecipeKind
+    let subject: MotionSubject
+    let role: MotionRole
     let finish: MacBookFinish
     let highlighted: Bool
 
     var body: some View {
-        Canvas { ctx, sz in
+        Canvas { ctx, _ in
             let ink = highlighted ? finish.accentColor : finish.primaryInk.opacity(0.54)
             let muted = highlighted ? finish.accentColor.opacity(0.45) : finish.primaryInk.opacity(0.26)
             let stroke = StrokeStyle(lineWidth: highlighted ? 1.55 : 1.35, lineCap: .round, lineJoin: .round)
 
-            switch kind {
-            case .stagger:
-                // Three ascending staggered bars
+            switch subject {
+            case .list:
                 let ys: [CGFloat] = [3.0, 7.0, 11.0]
                 let xs: [(CGFloat, CGFloat)] = [(2.0, 14.0), (5.5, 18.0), (9.0, 22.0)]
                 for i in 0..<3 {
@@ -315,50 +522,67 @@ struct MotionRecipeGlyph: View {
                     p.addLine(to: CGPoint(x: xs[i].1, y: ys[i]))
                     ctx.stroke(p, with: .color(i == 0 ? ink : (i == 1 ? ink.opacity(0.75) : muted)), style: stroke)
                 }
-            case .textReveal:
-                // Masked baseline + rising text strokes
+            case .text:
                 var base = Path()
-                base.move(to: CGPoint(x: 2, y: 11.5))
-                base.addLine(to: CGPoint(x: 22, y: 11.5))
+                base.move(to: CGPoint(x: 2, y: 11.5)); base.addLine(to: CGPoint(x: 22, y: 11.5))
                 ctx.stroke(base, with: .color(muted), style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
-
                 var l1 = Path()
                 l1.move(to: CGPoint(x: 4, y: 4.0)); l1.addLine(to: CGPoint(x: 18, y: 4.0))
                 var l2 = Path()
                 l2.move(to: CGPoint(x: 4, y: 8.0)); l2.addLine(to: CGPoint(x: 14, y: 8.0))
                 ctx.stroke(l1, with: .color(ink), style: stroke)
                 ctx.stroke(l2, with: .color(ink.opacity(0.72)), style: stroke)
-            case .entrance:
-                // Upward slide arrow + settling bar
+            case .card:
                 var top = Path()
-                top.move(to: CGPoint(x: 4, y: 3.5)); top.addLine(to: CGPoint(x: 20, y: 3.5))
-                ctx.stroke(top, with: .color(ink), style: stroke)
+                top.move(to: CGPoint(x: 4, y: 3.2)); top.addLine(to: CGPoint(x: 20, y: 3.2))
                 var arrow = Path()
-                arrow.move(to: CGPoint(x: 12, y: 12.0)); arrow.addLine(to: CGPoint(x: 12, y: 6.2))
-                arrow.move(to: CGPoint(x: 9.2, y: 8.8)); arrow.addLine(to: CGPoint(x: 12, y: 6.2)); arrow.addLine(to: CGPoint(x: 14.8, y: 8.8))
-                ctx.stroke(arrow, with: .color(muted), style: stroke)
-            case .exit:
-                // Downward fade arrow
-                var top = Path()
-                top.move(to: CGPoint(x: 4, y: 3.0)); top.addLine(to: CGPoint(x: 20, y: 3.0))
-                ctx.stroke(top, with: .color(muted), style: stroke)
-                var arrow = Path()
-                arrow.move(to: CGPoint(x: 12, y: 5.5)); arrow.addLine(to: CGPoint(x: 12, y: 11.5))
-                arrow.move(to: CGPoint(x: 9.2, y: 9.0)); arrow.addLine(to: CGPoint(x: 12, y: 11.5)); arrow.addLine(to: CGPoint(x: 14.8, y: 9.0))
-                ctx.stroke(arrow, with: .color(ink), style: stroke)
+                if role == .exit {
+                    ctx.stroke(top, with: .color(muted), style: stroke)
+                    arrow.move(to: CGPoint(x: 12, y: 5.5)); arrow.addLine(to: CGPoint(x: 12, y: 11.8))
+                    arrow.move(to: CGPoint(x: 9.2, y: 9.2)); arrow.addLine(to: CGPoint(x: 12, y: 11.8)); arrow.addLine(to: CGPoint(x: 14.8, y: 9.2))
+                    ctx.stroke(arrow, with: .color(ink), style: stroke)
+                } else {
+                    ctx.stroke(top, with: .color(ink), style: stroke)
+                    arrow.move(to: CGPoint(x: 12, y: 11.8)); arrow.addLine(to: CGPoint(x: 12, y: 6.0))
+                    arrow.move(to: CGPoint(x: 9.2, y: 8.6)); arrow.addLine(to: CGPoint(x: 12, y: 6.0)); arrow.addLine(to: CGPoint(x: 14.8, y: 8.6))
+                    ctx.stroke(arrow, with: .color(muted), style: stroke)
+                }
+            case .grid:
+                for r in 0..<2 {
+                    for c in 0..<3 {
+                        let rect = CGRect(x: 3.5 + CGFloat(c) * 6.0, y: 2.2 + CGFloat(r) * 5.2, width: 4.5, height: 3.8)
+                        let box = RoundedRectangle(cornerRadius: 1).path(in: rect)
+                        ctx.stroke(box, with: .color((r == 0 && c == 0) ? ink : muted), style: StrokeStyle(lineWidth: 1.15))
+                    }
+                }
             case .sheet:
-                // Frame + rising bottom sheet
                 let outer = RoundedRectangle(cornerRadius: 2.5).path(in: CGRect(x: 4, y: 1.5, width: 16, height: 11))
                 ctx.stroke(outer, with: .color(muted), style: StrokeStyle(lineWidth: 1.0))
                 let inner = RoundedRectangle(cornerRadius: 1.5).path(in: CGRect(x: 6, y: 6.0, width: 12, height: 6.2))
                 ctx.fill(inner, with: .color(ink.opacity(0.28)))
                 ctx.stroke(inner, with: .color(ink), style: StrokeStyle(lineWidth: 1.15))
-            case .pop:
-                // Concentric scale-in square
-                let outer = RoundedRectangle(cornerRadius: 3).path(in: CGRect(x: 5.5, y: 1.8, width: 13, height: 10.4))
-                let inner = RoundedRectangle(cornerRadius: 1.5).path(in: CGRect(x: 9.0, y: 4.5, width: 6, height: 5))
-                ctx.stroke(outer, with: .color(ink), style: stroke)
-                ctx.stroke(inner, with: .color(muted), style: StrokeStyle(lineWidth: 1.0))
+            case .modal:
+                let outer = RoundedRectangle(cornerRadius: 3).path(in: CGRect(x: 3.5, y: 1.5, width: 17, height: 11))
+                let inner = RoundedRectangle(cornerRadius: 1.5).path(in: CGRect(x: 7.5, y: 4.2, width: 9, height: 5.6))
+                ctx.stroke(outer, with: .color(muted), style: StrokeStyle(lineWidth: 1.0))
+                ctx.fill(inner, with: .color(ink.opacity(0.24)))
+                ctx.stroke(inner, with: .color(ink), style: StrokeStyle(lineWidth: 1.2))
+            case .toast:
+                let outer = RoundedRectangle(cornerRadius: 2.5).path(in: CGRect(x: 3.5, y: 1.5, width: 17, height: 11))
+                let pill = Capsule().path(in: CGRect(x: 7.0, y: 3.5, width: 10, height: 3.2))
+                ctx.stroke(outer, with: .color(muted), style: StrokeStyle(lineWidth: 1.0))
+                ctx.fill(pill, with: .color(ink))
+            case .button:
+                let pill = RoundedRectangle(cornerRadius: 4).path(in: CGRect(x: 4, y: 3.0, width: 16, height: 8))
+                ctx.stroke(pill, with: .color(ink), style: stroke)
+                var dash = Path()
+                dash.move(to: CGPoint(x: 8.5, y: 7.0)); dash.addLine(to: CGPoint(x: 15.5, y: 7.0))
+                ctx.stroke(dash, with: .color(muted), style: stroke)
+            case .tabs:
+                let track = RoundedRectangle(cornerRadius: 3.5).path(in: CGRect(x: 2.5, y: 3.2, width: 19, height: 7.6))
+                let thumb = RoundedRectangle(cornerRadius: 2.2).path(in: CGRect(x: 4.2, y: 4.6, width: 7.2, height: 4.8))
+                ctx.stroke(track, with: .color(muted), style: StrokeStyle(lineWidth: 1.05))
+                ctx.fill(thumb, with: .color(ink))
             }
         }
     }
@@ -370,13 +594,15 @@ struct MotionRecipeGlyph: View {
 public final class MotionRecipeEditorModel: ObservableObject {
     @Published public var editingId: String? = nil
     @Published public var name: String = ""
-    @Published public var kind: MotionRecipeKind = .stagger
+    @Published public var subject: MotionSubject = .list
+    @Published public var role: MotionRole = .entrance
     @Published public var direction: MotionRecipeDirection = .up
     @Published public var curveName: String = "Dease 2"
     @Published public var bezier: BezierFit = BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0)
     @Published public var spring: SpringFit? = nil
     @Published public var durationMs: Double = 360
     @Published public var staggerMs: Double = 100
+    @Published public var maxTotalDelayMs: Double = 600
     @Published public var offsetPx: Double = 24
     @Published public var blurPx: Double = 0
     @Published public var fromScale: Double = 1.0
@@ -394,21 +620,24 @@ public final class MotionRecipeEditorModel: ObservableObject {
         if let recipe {
             editingId = recipe.id
             name = recipe.name
-            kind = recipe.kind
+            subject = recipe.subject
+            role = recipe.role
             direction = recipe.direction
             curveName = recipe.curveName
             bezier = recipe.bezier ?? BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, rmse: 0, rSquared: 1.0)
             spring = recipe.spring
             durationMs = recipe.durationMs
-            staggerMs = recipe.staggerMs ?? (recipe.kind == .stagger ? 100 : (recipe.kind == .textReveal ? 50 : 0))
+            staggerMs = recipe.stagger?.stepMs ?? 0
+            maxTotalDelayMs = recipe.stagger?.maxTotalDelayMs ?? 600
             offsetPx = recipe.offsetPx
             blurPx = recipe.blurPx ?? 0
-            fromScale = recipe.kind == .exit ? recipe.toScale : recipe.fromScale
+            fromScale = (recipe.role == .exit || recipe.role == .emphasis) ? recipe.toScale : recipe.fromScale
             clippedMask = recipe.clippedMask
         } else {
             editingId = nil
             name = "Custom Stagger"
-            kind = .stagger
+            subject = .list
+            role = .entrance
             direction = .up
             if let firstCurve = availableCurves.first(where: { $0.bezier != nil }) {
                 curveName = firstCurve.name
@@ -421,6 +650,7 @@ public final class MotionRecipeEditorModel: ObservableObject {
             }
             durationMs = 360
             staggerMs = 100
+            maxTotalDelayMs = 600
             offsetPx = 24
             blurPx = 0
             fromScale = 1.0
@@ -438,64 +668,103 @@ public final class MotionRecipeEditorModel: ObservableObject {
         }
     }
 
-    public func selectKind(_ newKind: MotionRecipeKind) {
-        kind = newKind
-        switch newKind {
-        case .stagger:
+    public func selectSubject(_ newSubject: MotionSubject) {
+        subject = newSubject
+        switch newSubject {
+        case .list:
+            role = .entrance
             if staggerMs <= 0 { staggerMs = 100 }
-            if offsetPx <= 0 { offsetPx = 24 }
+            maxTotalDelayMs = max(maxTotalDelayMs, 500)
+            offsetPx = 24
             direction = .up
             fromScale = 1.0
-        case .textReveal:
-            if staggerMs <= 0 { staggerMs = 55 }
-            if offsetPx <= 0 { offsetPx = 16 }
+            clippedMask = false
+        case .grid:
+            role = .entrance
+            staggerMs = 55
+            maxTotalDelayMs = 420
+            offsetPx = 16
             direction = .up
+            fromScale = 0.96
+            clippedMask = false
+        case .text:
+            role = .entrance
+            staggerMs = 55
+            maxTotalDelayMs = 380
+            offsetPx = 18
+            direction = .up
+            fromScale = 1.0
             clippedMask = true
-            fromScale = 1.0
-        case .entrance:
+        case .card:
             staggerMs = 0
-            if offsetPx <= 0 { offsetPx = 20 }
-            direction = .up
+            offsetPx = 20
+            direction = role == .exit ? .down : .up
             fromScale = 1.0
-        case .exit:
-            staggerMs = 0
-            if offsetPx <= 0 { offsetPx = 12 }
-            direction = .down
-            durationMs = min(durationMs, 220)
-            fromScale = 0.98
+            clippedMask = false
         case .sheet:
+            role = .entrance
             staggerMs = 0
             offsetPx = 36
             direction = .up
-            clippedMask = true
             fromScale = 1.0
-        case .pop:
+            clippedMask = true
+        case .modal:
+            role = .entrance
             staggerMs = 0
             offsetPx = 0
             direction = .none
             fromScale = 0.94
+            clippedMask = false
+        case .toast:
+            role = .entrance
+            staggerMs = 0
+            offsetPx = 14
+            direction = .down
+            fromScale = 0.96
+            clippedMask = false
+        case .button:
+            role = .emphasis
+            staggerMs = 0
+            offsetPx = 0
+            direction = .none
+            durationMs = 160
+            fromScale = 0.96
+            clippedMask = false
+        case .tabs:
+            role = .transition
+            staggerMs = 0
+            offsetPx = 0
+            direction = .right
+            durationMs = 240
+            fromScale = 1.0
+            clippedMask = false
         }
     }
 
     public func makeRecipe() -> MotionRecipe {
-        let isMulti = (kind == .stagger || kind == .textReveal)
-        let isExit = (kind == .exit)
+        let isExit = (role == .exit)
+        let isEmphasis = (role == .emphasis)
+        let isTransition = (role == .transition)
+        let staggerSpec: StaggerSpec? = (subject.supportsStagger && staggerMs > 0)
+            ? StaggerSpec(stepMs: staggerMs, maxTotalDelayMs: max(staggerMs, maxTotalDelayMs))
+            : nil
+
         return MotionRecipe(
             id: editingId ?? "",
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            kind: kind,
+            subject: subject,
+            role: role,
             direction: direction,
             curveName: curveName,
             bezier: spring == nil ? bezier : nil,
             spring: spring,
             durationMs: durationMs,
-            staggerMs: isMulti && staggerMs > 0 ? staggerMs : nil,
-            itemCount: kind == .stagger ? 4 : (kind == .textReveal ? 3 : 1),
+            stagger: staggerSpec,
             offsetPx: offsetPx,
-            fromOpacity: isExit ? 1 : 0,
-            toOpacity: isExit ? 0 : 1,
-            fromScale: isExit ? 1.0 : fromScale,
-            toScale: isExit ? fromScale : 1.0,
+            fromOpacity: (isExit || isEmphasis || isTransition) ? 1 : 0,
+            toOpacity: isExit ? 0 : (isEmphasis ? 0.86 : 1),
+            fromScale: (isExit || isEmphasis) ? 1.0 : fromScale,
+            toScale: (isExit || isEmphasis) ? fromScale : 1.0,
             blurPx: blurPx > 0.5 ? blurPx : nil,
             clippedMask: clippedMask
         )
@@ -505,22 +774,41 @@ public final class MotionRecipeEditorModel: ObservableObject {
 struct MotionRecipeEditorView: View {
     @ObservedObject var state: MomoState
     @ObservedObject var model: MotionRecipeEditorModel
-    @Namespace private var kindNamespace
 
     private var finish: MacBookFinish { state.finish }
 
     var body: some View {
         let previewRecipe = model.makeRecipe()
         VStack(spacing: 0) {
-            // Header: Kind pills + Collapse
+            // Header: Predetermined Element picker + Role toggle + Collapse
             HStack(spacing: 6) {
+                ZStack {
+                    RecessedWell(finish: finish, cornerRadius: 6.5)
+                    Menu {
+                        ForEach(MotionSubject.allCases, id: \.self) { subj in
+                            Button(subj.label) {
+                                model.selectSubject(subj)
+                            }
+                        }
+                    } label: {
+                        Text(model.subject.label)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(finish.primaryInk)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8)
+                    }
+                    .menuStyle(.borderlessButton)
+                }
+                .frame(width: 96, height: 26)
+
                 HStack(spacing: 0) {
-                    ForEach(MotionRecipeKind.allCases, id: \.self) { k in
-                        let selected = model.kind == k
+                    ForEach(MotionRole.allCases, id: \.self) { r in
+                        let selected = model.role == r
                         Button {
-                            model.selectKind(k)
+                            model.role = r
                         } label: {
-                            Text(k.shortLabel)
+                            Text(r.label)
                                 .font(.system(size: 10, weight: selected ? .semibold : .medium))
                                 .foregroundStyle(selected ? finish.primaryInk : finish.secondaryInk)
                                 .padding(.horizontal, 7)
@@ -528,7 +816,6 @@ struct MotionRecipeEditorView: View {
                                 .background {
                                     if selected {
                                         KeycapFace(finish: finish, cornerRadius: 5.5)
-                                            .matchedGeometryEffect(id: "recipeKind", in: kindNamespace)
                                     }
                                 }
                                 .contentShape(Rectangle())
@@ -638,7 +925,7 @@ struct MotionRecipeEditorView: View {
             .padding(.horizontal, 13)
             .padding(.top, 8)
 
-            // Figma-style scrubbable numeric controls (Duration, Stagger, Offset, Blur)
+            // Figma-style scrubbable numeric controls (Duration, Stagger Step / Cap, Offset, Blur)
             HStack(spacing: 5) {
                 NumericField(
                     label: "Duration in Milliseconds",
@@ -656,9 +943,9 @@ struct MotionRecipeEditorView: View {
                     onChange: { model.durationMs = $0 }
                 )
 
-                if model.kind == .stagger || model.kind == .textReveal {
+                if model.subject.supportsStagger {
                     NumericField(
-                        label: "Stagger Delay in Milliseconds",
+                        label: "Stagger Step in Milliseconds",
                         icon: .stagger,
                         value: model.staggerMs,
                         range: 0...600,
@@ -712,7 +999,7 @@ struct MotionRecipeEditorView: View {
 
             Spacer(minLength: 4)
 
-            // Footer: Name input + Cancel / Delete / Save
+            // Footer: Name input + Delete / Cancel / Save
             HStack(spacing: 6) {
                 TextField("Motion Name", text: $model.name)
                     .textFieldStyle(.plain)
@@ -749,7 +1036,7 @@ struct MotionRecipeEditorView: View {
             .padding(.horizontal, 13)
             .padding(.bottom, 10)
         }
-        .animation(MotionCurves.contentReveal, value: model.kind)
+        .animation(MotionCurves.contentReveal, value: model.subject)
     }
 
     private func directionSymbol(_ dir: MotionRecipeDirection) -> String {

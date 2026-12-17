@@ -59,7 +59,7 @@ struct RichClipboardPayload {
             let title = recipe.name
             let ms = Int(round(recipe.durationMs))
             let detail = recipe.parameterSummary
-            let svg = miniRecipeSVG(for: recipe.kind)
+            let svg = miniRecipeSVG(for: recipe.subject, role: recipe.role)
             let escapedTitle = escapeHTML(title)
             let escapedDetail = escapeHTML(detail)
             let html = """
@@ -80,15 +80,21 @@ struct RichClipboardPayload {
         }
     }
 
-    private static func miniRecipeSVG(for kind: MotionRecipeKind) -> String {
+    private static func miniRecipeSVG(for subject: MotionSubject, role: MotionRole) -> String {
         let d: String
-        switch kind {
-        case .stagger: d = "M 1.5 2.5 L 8.5 2.5 M 3.5 5.2 L 10.5 5.2 M 5.5 7.9 L 12.5 7.9"
-        case .textReveal: d = "M 2 3 L 11 3 M 2 6 L 8.5 6 M 1.5 8.8 L 12.5 8.8"
-        case .entrance: d = "M 2.5 2.5 L 11.5 2.5 M 7 8.5 L 7 4.5 M 5 6.3 L 7 4.5 L 9 6.3"
-        case .exit: d = "M 2.5 2.5 L 11.5 2.5 M 7 4.2 L 7 8.5 M 5 6.8 L 7 8.5 L 9 6.8"
+        switch subject {
+        case .list: d = "M 1.5 2.5 L 8.5 2.5 M 3.5 5.2 L 10.5 5.2 M 5.5 7.9 L 12.5 7.9"
+        case .text: d = "M 2 3 L 11 3 M 2 6 L 8.5 6 M 1.5 8.8 L 12.5 8.8"
+        case .card:
+            d = role == .exit
+                ? "M 2.5 2.5 L 11.5 2.5 M 7 4.2 L 7 8.5 M 5 6.8 L 7 8.5 L 9 6.8"
+                : "M 2.5 2.5 L 11.5 2.5 M 7 8.5 L 7 4.5 M 5 6.3 L 7 4.5 L 9 6.3"
+        case .grid: d = "M 2 2 H 5 V 4.5 H 2 Z M 6 2 H 9 V 4.5 H 6 Z M 10 2 H 12.5 V 4.5 H 10 Z M 2 6 H 5 V 8.5 H 2 Z M 6 6 H 9 V 8.5 H 6 Z"
         case .sheet: d = "M 2.5 1.5 H 11.5 V 8.8 H 2.5 Z M 4 5.2 H 10"
-        case .pop: d = "M 3 2 H 11 V 8.2 H 3 Z M 5.5 4.2 H 8.5 V 6 H 5.5 Z"
+        case .modal: d = "M 2 1.5 H 12 V 8.5 H 2 Z M 4.8 3.6 H 9.2 V 6.4 H 4.8 Z"
+        case .toast: d = "M 2 1.5 H 12 V 8.5 H 2 Z M 4.5 3.3 H 9.5"
+        case .button: d = "M 2.5 2.5 H 11.5 V 7.5 H 2.5 Z M 5 5 H 9"
+        case .tabs: d = "M 1.5 2.5 H 12.5 V 7.5 H 1.5 Z M 2.8 3.8 H 6.5 V 6.2 H 2.8 Z"
         }
         return ##"<svg width="14" height="10" viewBox="0 0 14 10" fill="none" style="flex-shrink:0;"><path d="\##(d)" stroke="#1e2024" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
     }

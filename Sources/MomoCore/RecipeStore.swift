@@ -1,5 +1,59 @@
 import Foundation
 
+/// Predetermined, Apple-minimalist animatable UI elements so every saved or agent-imported
+/// motion recipe always maps to a clean, recognizable programmatic preview specimen.
+public enum MotionSubject: String, Codable, Sendable, CaseIterable {
+    case list
+    case text
+    case card
+    case grid
+    case sheet
+    case modal
+    case toast
+    case button
+    case tabs
+
+    public var label: String {
+        switch self {
+        case .list: return "Rows"
+        case .text: return "Text"
+        case .card: return "Card"
+        case .grid: return "Grid"
+        case .sheet: return "Sheet"
+        case .modal: return "Modal"
+        case .toast: return "Toast"
+        case .button: return "Button"
+        case .tabs: return "Tabs"
+        }
+    }
+
+    /// True when this element naturally contains a dynamic number of children (2, 4, 6, 10, or 100).
+    public var supportsStagger: Bool {
+        switch self {
+        case .list, .text, .grid: return true
+        case .card, .sheet, .modal, .toast, .button, .tabs: return false
+        }
+    }
+}
+
+/// Universal behavioral role of the animation, independent of the target element.
+public enum MotionRole: String, Codable, Sendable, CaseIterable {
+    case entrance
+    case exit
+    case emphasis
+    case transition
+
+    public var label: String {
+        switch self {
+        case .entrance: return "Enter"
+        case .exit: return "Exit"
+        case .emphasis: return "Tap"
+        case .transition: return "Switch"
+        }
+    }
+}
+
+/// Legacy kind retained for backwards-compatible decoding of earlier `~/.momo/recipes.json` files.
 public enum MotionRecipeKind: String, Codable, Sendable, CaseIterable {
     case stagger
     case textReveal
@@ -29,6 +83,23 @@ public enum MotionRecipeKind: String, Codable, Sendable, CaseIterable {
         case .pop: return "Pop"
         }
     }
+
+    public var defaultSubject: MotionSubject {
+        switch self {
+        case .stagger: return .list
+        case .textReveal: return .text
+        case .entrance, .exit: return .card
+        case .sheet: return .sheet
+        case .pop: return .modal
+        }
+    }
+
+    public var defaultRole: MotionRole {
+        switch self {
+        case .exit: return .exit
+        default: return .entrance
+        }
+    }
 }
 
 public enum MotionRecipeDirection: String, Codable, Sendable, CaseIterable {
@@ -48,7 +119,7 @@ public enum MotionRecipeDirection: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Initial CSS offset vector before settling to 0 (or final offset for `.exit`).
+    /// Initial offset vector before settling to 0 (or final offset for `.exit`).
     public func offsetVector(distance: Double) -> (dx: Double, dy: Double) {
         switch self {
         case .up: return (0, distance)
@@ -60,18 +131,109 @@ public enum MotionRecipeDirection: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// Reusable, curve-driven motion choreography (stagger, masked text reveal, entrance, exit, sheet, pop).
+public enum StaggerOrder: String, Codable, Sendable, CaseIterable {
+    case reading
+    case reverse
+    case centerOut
+
+    public var label: String {
+        switch self {
+        case .reading: return "Reading"
+        case .reverse: return "Reverse"
+        case .centerOut: return "Center Out"
+        }
+    }
+}
+
+public enum StaggerCapStrategy: String, Codable, Sendable, CaseIterable {
+    /// Keep exact `stepMs` for small counts; smoothly compress step to fit inside `maxTotalDelayMs` for large counts.
+    case compress
+    /// Clamp every item's delay at `maxTotalDelayMs`.
+    case clamp
+    /// Stagger only items visible in the initial viewport; offscreen items mount immediately.
+    case viewportOnly
+
+    public var label: String {
+        switch self {
+        case .compress: return "Compress"
+        case .clamp: return "Clamp"
+        case .viewportOnly: return "Viewport"
+        }
+    }
+}
+
+/// Count-agnostic stagger specification that scales cleanly whether a caller has 2, 4, 6, 8, 10, or 100 items.
+public struct StaggerSpec: Codable, Sendable, Equatable {
+    public let stepMs: Double
+    public let maxTotalDelayMs: Double
+    public let order: StaggerOrder
+    public let capStrategy: StaggerCapStrategy
+    public let overflow: String
+
+    public init(
+        stepMs: Double,
+        maxTotalDelayMs: Double = 600,
+        order: StaggerOrder = .reading,
+        capStrategy: StaggerCapStrategy = .compress,
+        overflow: String = "visibleOnly"
+    ) {
+        self.stepMs = max(0, min(2000, stepMs))
+        self.maxTotalDelayMs = max(self.stepMs, min(4000, maxTotalDelayMs))
+        self.order = order
+        self.capStrategy = capStrategy
+        self.overflow = overflow
+    }
+
+    /// Universal delay calculation for item `index` out of any `count` (`2...100+`).
+    public func delayMs(index: Int, count: Int) -> Double {
+        guard count > 1, stepMs > 0 else { return 0 }
+        let clampedIndex = max(0, min(count - 1, index))
+        let rank: Double
+        switch order {
+        case .reading:
+            rank = Double(clampedIndex)
+        case .reverse:
+            rank = Double(count - 1 - clampedIndex)
+        case .centerOut:
+            let mid = Double(count - 1) * 0.5
+            rank = abs(Double(clampedIndex) - mid)
+        }
+        let maxRank: Double = order == .centerOut ? max(1.0, Double(count - 1) * 0.5) : Double(count - 1)
+
+        switch capStrategy {
+        case .compress:
+            let effectiveStep = min(stepMs, maxTotalDelayMs / max(1.0, maxRank))
+            return rank * effectiveStep
+        case .clamp, .viewportOnly:
+            return min(maxTotalDelayMs, rank * stepMs)
+        }
+    }
+
+    public var formulaDescription: String {
+        switch capStrategy {
+        case .compress:
+            return "delay(i, count) = min(stepMs, maxTotalDelayMs / max(1, count - 1)) * rank(i)"
+        case .clamp:
+            return "delay(i) = min(maxTotalDelayMs, rank(i) * stepMs)"
+        case .viewportOnly:
+            return "delay(i) = inViewport(i) ? min(maxTotalDelayMs, rank(i) * stepMs) : 0"
+        }
+    }
+}
+
+/// Reusable, curve-driven motion principle bound to a predetermined animatable UI element.
 public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
+    public let subject: MotionSubject
+    public let role: MotionRole
     public let kind: MotionRecipeKind
     public let direction: MotionRecipeDirection
     public let curveName: String
     public let bezier: BezierFit?
     public let spring: SpringFit?
     public let durationMs: Double
-    public let staggerMs: Double?
-    public let itemCount: Int
+    public let stagger: StaggerSpec?
     public let offsetPx: Double
     public let fromOpacity: Double
     public let toOpacity: Double
@@ -82,17 +244,24 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
     public let notes: String?
     public let source: String?
 
+    /// Convenience accessor for stagger step in ms (nil when not staggered).
+    public var staggerMs: Double? {
+        stagger.flatMap { $0.stepMs > 0 ? $0.stepMs : nil }
+    }
+
     public init(
         id: String,
         name: String,
-        kind: MotionRecipeKind,
+        subject: MotionSubject? = nil,
+        role: MotionRole? = nil,
+        kind: MotionRecipeKind? = nil,
         direction: MotionRecipeDirection = .up,
         curveName: String = "Dease 2",
         bezier: BezierFit? = BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
         spring: SpringFit? = nil,
         durationMs: Double = 360,
+        stagger: StaggerSpec? = nil,
         staggerMs: Double? = nil,
-        itemCount: Int = 1,
         offsetPx: Double = 24,
         fromOpacity: Double = 0,
         toOpacity: Double = 1,
@@ -103,16 +272,37 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
         notes: String? = nil,
         source: String? = nil
     ) {
+        let resolvedSubject = subject ?? kind?.defaultSubject ?? .card
+        let resolvedRole = role ?? kind?.defaultRole ?? .entrance
+        let resolvedStagger: StaggerSpec? = stagger ?? staggerMs.flatMap { $0 > 0 ? StaggerSpec(stepMs: $0) : nil }
+        let resolvedKind: MotionRecipeKind
+        if let kind {
+            resolvedKind = kind
+        } else if resolvedRole == .exit {
+            resolvedKind = .exit
+        } else if resolvedSubject == .text {
+            resolvedKind = .textReveal
+        } else if resolvedSubject == .sheet {
+            resolvedKind = .sheet
+        } else if resolvedStagger != nil {
+            resolvedKind = .stagger
+        } else if abs(fromScale - toScale) > 0.01 && offsetPx < 1 {
+            resolvedKind = .pop
+        } else {
+            resolvedKind = .entrance
+        }
+
         self.id = id
         self.name = name
-        self.kind = kind
+        self.subject = resolvedSubject
+        self.role = resolvedRole
+        self.kind = resolvedKind
         self.direction = direction
         self.curveName = curveName
         self.bezier = bezier
         self.spring = spring
         self.durationMs = max(40, min(6000, durationMs))
-        self.staggerMs = staggerMs.map { max(0, min(2000, $0)) }
-        self.itemCount = max(1, min(12, itemCount))
+        self.stagger = resolvedStagger
         self.offsetPx = max(0, min(400, offsetPx))
         self.fromOpacity = max(0, min(1, fromOpacity))
         self.toOpacity = max(0, min(1, toOpacity))
@@ -122,6 +312,85 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
         self.clippedMask = clippedMask
         self.notes = notes
         self.source = source
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, subject, role, kind, direction, curveName, bezier, spring
+        case durationMs, stagger, staggerMs, offsetPx, fromOpacity, toOpacity
+        case fromScale, toScale, blurPx, clippedMask, notes, source
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        let name = try c.decode(String.self, forKey: .name)
+        let kind = try c.decodeIfPresent(MotionRecipeKind.self, forKey: .kind)
+        let subject = try c.decodeIfPresent(MotionSubject.self, forKey: .subject)
+        let role = try c.decodeIfPresent(MotionRole.self, forKey: .role)
+        let direction = try c.decodeIfPresent(MotionRecipeDirection.self, forKey: .direction) ?? .up
+        let curveName = try c.decodeIfPresent(String.self, forKey: .curveName) ?? "Dease 2"
+        let bezier = try c.decodeIfPresent(BezierFit.self, forKey: .bezier)
+        let spring = try c.decodeIfPresent(SpringFit.self, forKey: .spring)
+        let durationMs = try c.decodeIfPresent(Double.self, forKey: .durationMs) ?? 360
+        let stagger = try c.decodeIfPresent(StaggerSpec.self, forKey: .stagger)
+        let legacyStaggerMs = try c.decodeIfPresent(Double.self, forKey: .staggerMs)
+        let offsetPx = try c.decodeIfPresent(Double.self, forKey: .offsetPx) ?? 24
+        let fromOpacity = try c.decodeIfPresent(Double.self, forKey: .fromOpacity) ?? 0
+        let toOpacity = try c.decodeIfPresent(Double.self, forKey: .toOpacity) ?? 1
+        let fromScale = try c.decodeIfPresent(Double.self, forKey: .fromScale) ?? 1
+        let toScale = try c.decodeIfPresent(Double.self, forKey: .toScale) ?? 1
+        let blurPx = try c.decodeIfPresent(Double.self, forKey: .blurPx)
+        let clippedMask = try c.decodeIfPresent(Bool.self, forKey: .clippedMask) ?? false
+        let notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        let source = try c.decodeIfPresent(String.self, forKey: .source)
+
+        self.init(
+            id: id,
+            name: name,
+            subject: subject,
+            role: role,
+            kind: kind,
+            direction: direction,
+            curveName: curveName,
+            bezier: bezier,
+            spring: spring,
+            durationMs: durationMs,
+            stagger: stagger,
+            staggerMs: legacyStaggerMs,
+            offsetPx: offsetPx,
+            fromOpacity: fromOpacity,
+            toOpacity: toOpacity,
+            fromScale: fromScale,
+            toScale: toScale,
+            blurPx: blurPx,
+            clippedMask: clippedMask,
+            notes: notes,
+            source: source
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(subject, forKey: .subject)
+        try c.encode(role, forKey: .role)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(direction, forKey: .direction)
+        try c.encode(curveName, forKey: .curveName)
+        try c.encodeIfPresent(bezier, forKey: .bezier)
+        try c.encodeIfPresent(spring, forKey: .spring)
+        try c.encode(durationMs, forKey: .durationMs)
+        try c.encodeIfPresent(stagger, forKey: .stagger)
+        try c.encode(offsetPx, forKey: .offsetPx)
+        try c.encode(fromOpacity, forKey: .fromOpacity)
+        try c.encode(toOpacity, forKey: .toOpacity)
+        try c.encode(fromScale, forKey: .fromScale)
+        try c.encode(toScale, forKey: .toScale)
+        try c.encodeIfPresent(blurPx, forKey: .blurPx)
+        try c.encode(clippedMask, forKey: .clippedMask)
+        try c.encodeIfPresent(notes, forKey: .notes)
+        try c.encodeIfPresent(source, forKey: .source)
     }
 
     /// Evaluate the recipe's easing curve at normalized item progress `u` in `[0, 1]`.
@@ -141,32 +410,35 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
         return CurveMath.evalCubicBezier(x: clamped, x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2)
     }
 
-    /// Total duration of one full playback cycle in milliseconds (including staggered children).
-    public var totalCycleMs: Double {
-        let count = max(1, previewItemCount)
-        let step = staggerMs ?? 0
-        return durationMs + Double(count - 1) * step
+    /// Preview specimen item count (display-only; exported specs are always count-agnostic).
+    public var previewItemCount: Int {
+        switch subject {
+        case .list: return 4
+        case .text: return 3
+        case .grid: return 6
+        case .card, .sheet, .modal, .toast, .button, .tabs: return 1
+        }
     }
 
-    public var previewItemCount: Int {
-        switch kind {
-        case .stagger: return max(3, min(5, itemCount > 1 ? itemCount : 4))
-        case .textReveal: return max(2, min(4, itemCount > 1 ? itemCount : 3))
-        case .entrance, .exit, .sheet, .pop: return 1
-        }
+    /// Total duration of one full preview playback cycle in milliseconds.
+    public var totalCycleMs: Double {
+        let count = previewItemCount
+        guard count > 1, let stagger else { return durationMs }
+        let maxDelay = (0..<count).map { stagger.delayMs(index: $0, count: count) }.max() ?? 0
+        return durationMs + maxDelay
     }
 
     /// Concise parameter summary without middle dots.
     public var parameterSummary: String {
         var parts: [String] = []
         parts.append("\(Int(round(durationMs)))ms")
-        if let step = staggerMs, step > 0 {
-            parts.append("+\(Int(round(step)))ms step")
+        if let stagger, stagger.stepMs > 0 {
+            parts.append("+\(Int(round(stagger.stepMs)))ms step (cap \(Int(round(stagger.maxTotalDelayMs)))ms)")
         }
         if offsetPx > 0.5, direction != .none {
             let axis = (direction == .up || direction == .down) ? "Y" : "X"
             let signed = Int(round(offsetPx))
-            if kind == .exit {
+            if role == .exit {
                 parts.append("translate\(axis) 0->\(signed)px")
             } else {
                 parts.append("translate\(axis) \(signed)px->0")
@@ -193,7 +465,7 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var promptReference: String {
-        "\(name) (\(kind.shortLabel.lowercased()) / \(parameterSummary))"
+        "\(name) (\(subject.rawValue) \(role.rawValue) / \(parameterSummary))"
     }
 
     public var timingBadge: String {
@@ -204,31 +476,66 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
         return dur
     }
 
-    /// Compact structured JSON for coding agents.
+    /// Universal, count-agnostic JSON specification (`momo.motion/v1`) for coding agents.
+    /// Works identically whether applied to 2, 4, 6, 8, 10, or 100 items.
     public func compactAgentJSON() -> String {
+        let vec = direction.offsetVector(distance: offsetPx)
+        let isExit = (role == .exit)
+        let fromX = isExit ? 0 : Int(round(vec.dx))
+        let fromY = isExit ? 0 : Int(round(vec.dy))
+        let toX = isExit ? Int(round(vec.dx)) : 0
+        let toY = isExit ? Int(round(vec.dy)) : 0
+        let blurVal = blurPx.map { round($0 * 10) / 10 } ?? 0
+
+        var curveObj: [String: Any] = ["name": curveName]
+        if let b = bezier {
+            curveObj["type"] = "cubic-bezier"
+            curveObj["value"] = [b.x1, b.y1, b.x2, b.y2]
+            curveObj["css"] = b.css
+        } else if let s = spring {
+            curveObj["type"] = "spring"
+            curveObj["mass"] = s.mass
+            curveObj["stiffness"] = s.stiffness
+            curveObj["damping"] = s.damping
+        }
+
         var obj: [String: Any] = [
+            "schema": "momo.motion/v1",
             "id": id,
             "name": name,
-            "kind": kind.rawValue,
+            "subject": subject.rawValue,
+            "role": role.rawValue,
             "direction": direction.rawValue,
-            "durationMs": Int(round(durationMs)),
-            "offsetPx": Int(round(offsetPx)),
-            "opacity": [fromOpacity, toOpacity],
-            "scale": [fromScale, toScale],
-            "clippedMask": clippedMask,
-            "curveName": curveName
+            "timing": [
+                "durationMs": Int(round(durationMs)),
+                "curve": curveObj
+            ],
+            "transform": [
+                "from": ["x": fromX, "y": fromY, "scale": fromScale, "opacity": fromOpacity, "blur": isExit ? 0 : blurVal],
+                "to": ["x": toX, "y": toY, "scale": toScale, "opacity": toOpacity, "blur": isExit ? blurVal : 0],
+                "clippedMask": clippedMask
+            ],
+            "principles": [
+                "preserveLayout": true,
+                "transformOnly": true,
+                "repeat": role == .emphasis ? "perInteraction" : "oncePerPresentation",
+                "reducedMotion": "instantFinalState"
+            ]
         ]
-        if let staggerMs, staggerMs > 0 { obj["staggerMs"] = Int(round(staggerMs)) }
-        if itemCount > 1 { obj["itemCount"] = itemCount }
-        if let blurPx, blurPx > 0 { obj["blurPx"] = round(blurPx * 10) / 10 }
-        if let b = bezier {
-            obj["bezier"] = ["x1": b.x1, "y1": b.y1, "x2": b.x2, "y2": b.y2, "css": b.css]
+
+        if let stagger, stagger.stepMs > 0 {
+            obj["stagger"] = [
+                "stepMs": Int(round(stagger.stepMs)),
+                "maxTotalDelayMs": Int(round(stagger.maxTotalDelayMs)),
+                "order": stagger.order.rawValue,
+                "capStrategy": stagger.capStrategy.rawValue,
+                "overflow": stagger.overflow,
+                "formula": stagger.formulaDescription
+            ]
         }
-        if let s = spring {
-            obj["spring"] = ["mass": s.mass, "stiffness": s.stiffness, "damping": s.damping]
-        }
+
         if let notes, !notes.isEmpty { obj["notes"] = notes }
-        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
            let str = String(data: data, encoding: .utf8) {
             return str
         }
@@ -239,14 +546,20 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
         let ease = bezier?.css ?? "cubic-bezier(0.22, 1.00, 0.36, 1.00)"
         let dur = Int(round(durationMs))
         let vec = direction.offsetVector(distance: offsetPx)
-        let fromTransform = cssTransform(dx: kind == .exit ? 0 : vec.dx, dy: kind == .exit ? 0 : vec.dy, scale: fromScale)
-        let toTransform = cssTransform(dx: kind == .exit ? vec.dx : 0, dy: kind == .exit ? vec.dy : 0, scale: toScale)
+        let isExit = (role == .exit)
+        let fromTransform = cssTransform(dx: isExit ? 0 : vec.dx, dy: isExit ? 0 : vec.dy, scale: fromScale)
+        let toTransform = cssTransform(dx: isExit ? vec.dx : 0, dy: isExit ? vec.dy : 0, scale: toScale)
         let blurFrom = (blurPx ?? 0) > 0 ? " filter: blur(\(Int(round(blurPx!)))px);" : ""
         let blurTo = (blurPx ?? 0) > 0 ? " filter: blur(0px);" : ""
         let slug = id.replacingOccurrences(of: "_", with: "-")
-        let delayLine = (staggerMs ?? 0) > 0
-            ? "\n  animation-delay: calc(var(--index, 0) * \(Int(round(staggerMs!)))ms);"
-            : ""
+        let delayLine: String
+        if let stagger, stagger.stepMs > 0 {
+            let step = Int(round(stagger.stepMs))
+            let cap = Int(round(stagger.maxTotalDelayMs))
+            delayLine = "\n  animation-delay: calc(var(--index, 0) * min(\(step)ms, \(cap)ms / max(1, var(--count, 1) - 1)));"
+        } else {
+            delayLine = ""
+        }
         return """
         @keyframes \(slug) {
           from { opacity: \(formatNum(fromOpacity)); transform: \(fromTransform);\(blurFrom) }
@@ -260,17 +573,27 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
 
     public func framerMotionSnippet() -> String {
         let vec = direction.offsetVector(distance: offsetPx)
-        let dx0 = kind == .exit ? 0 : vec.dx
-        let dy0 = kind == .exit ? 0 : vec.dy
-        let dx1 = kind == .exit ? vec.dx : 0
-        let dy1 = kind == .exit ? vec.dy : 0
+        let isExit = (role == .exit)
+        let dx0 = isExit ? 0 : vec.dx
+        let dy0 = isExit ? 0 : vec.dy
+        let dx1 = isExit ? vec.dx : 0
+        let dy1 = isExit ? vec.dy : 0
         let easeStr: String
         if let b = bezier {
             easeStr = String(format: "[%.2f, %.2f, %.2f, %.2f]", b.x1, b.y1, b.x2, b.y2)
         } else {
             easeStr = "[0.22, 1.00, 0.36, 1.00]"
         }
-        let delayStr = (staggerMs ?? 0) > 0 ? String(format: ", delay: index * %.3f", staggerMs! / 1000.0) : ""
+        let delayStr: String
+        if let stagger, stagger.stepMs > 0 {
+            delayStr = String(
+                format: ", delay: index * Math.min(%.3f, %.3f / Math.max(1, count - 1))",
+                stagger.stepMs / 1000.0,
+                stagger.maxTotalDelayMs / 1000.0
+            )
+        } else {
+            delayStr = ""
+        }
         let blurInit = (blurPx ?? 0) > 0 ? ", filter: \"blur(\(Int(round(blurPx!)))px)\"" : ""
         let blurAnim = (blurPx ?? 0) > 0 ? ", filter: \"blur(0px)\"" : ""
         return """
@@ -283,7 +606,16 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
     public func swiftUISnippet() -> String {
         let b = bezier ?? BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, rmse: 0, rSquared: 1.0)
         let vec = direction.offsetVector(distance: offsetPx)
-        let delayPart = (staggerMs ?? 0) > 0 ? String(format: ".delay(Double(index) * %.3f)", staggerMs! / 1000.0) : ""
+        let delayPart: String
+        if let stagger, stagger.stepMs > 0 {
+            delayPart = String(
+                format: ".delay(Double(index) * min(%.3f, %.3f / Double(max(1, count - 1))))",
+                stagger.stepMs / 1000.0,
+                stagger.maxTotalDelayMs / 1000.0
+            )
+        } else {
+            delayPart = ""
+        }
         let curve = String(format: ".timingCurve(%.2f, %.2f, %.2f, %.2f, duration: %.3f)%@", b.x1, b.y1, b.x2, b.y2, durationMs / 1000.0, delayPart)
         return """
         .opacity(isVisible ? \(formatNum(toOpacity)) : \(formatNum(fromOpacity)))
@@ -296,8 +628,10 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
     public func reanimatedSnippet() -> String {
         let b = bezier ?? BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, rmse: 0, rSquared: 1.0)
         let timing = String(format: "withTiming(1, { duration: %d, easing: Easing.bezier(%.2f, %.2f, %.2f, %.2f) })", Int(round(durationMs)), b.x1, b.y1, b.x2, b.y2)
-        if let step = staggerMs, step > 0 {
-            return "progress.value = withDelay(index * \(Int(round(step))), \(timing)); // offset \(Int(round(offsetPx)))pt \(direction.rawValue)"
+        if let stagger, stagger.stepMs > 0 {
+            let step = Int(round(stagger.stepMs))
+            let cap = Int(round(stagger.maxTotalDelayMs))
+            return "const step = Math.min(\(step), \(cap) / Math.max(1, count - 1)); progress.value = withDelay(index * step, \(timing)); // offset \(Int(round(offsetPx)))pt \(direction.rawValue)"
         }
         return "progress.value = \(timing); // offset \(Int(round(offsetPx)))pt \(direction.rawValue)"
     }
@@ -321,14 +655,15 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
         MotionRecipe(
             id: id,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            subject: subject,
+            role: role,
             kind: kind,
             direction: direction,
             curveName: curveName,
             bezier: bezier,
             spring: spring,
             durationMs: durationMs,
-            staggerMs: staggerMs,
-            itemCount: itemCount,
+            stagger: stagger,
             offsetPx: offsetPx,
             fromOpacity: fromOpacity,
             toOpacity: toOpacity,
@@ -383,49 +718,67 @@ public final class RecipeStore: @unchecked Sendable {
         MotionRecipe(
             id: "rcp_row_stagger",
             name: "Row Stagger",
-            kind: .stagger,
+            subject: .list,
+            role: .entrance,
             direction: .up,
             curveName: "Dease 2",
             bezier: BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
             durationMs: 360,
-            staggerMs: 100,
-            itemCount: 4,
+            stagger: StaggerSpec(stepMs: 100, maxTotalDelayMs: 600, order: .reading, capStrategy: .compress),
             offsetPx: 24,
             fromOpacity: 0,
             toOpacity: 1,
             fromScale: 1,
             toScale: 1,
             clippedMask: false,
-            notes: "Reading-order row slide-in (24pt up, 100ms step, scale 1, preserve layout)"
+            notes: "Universal reading-order row entrance (scales from 2 to 100+ items within 600ms cap)"
+        ),
+        MotionRecipe(
+            id: "rcp_grid_stagger",
+            name: "Grid Cascade",
+            subject: .grid,
+            role: .entrance,
+            direction: .up,
+            curveName: "Dease 2",
+            bezier: BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
+            durationMs: 320,
+            stagger: StaggerSpec(stepMs: 55, maxTotalDelayMs: 420, order: .reading, capStrategy: .compress),
+            offsetPx: 16,
+            fromOpacity: 0,
+            toOpacity: 1,
+            fromScale: 0.96,
+            toScale: 1,
+            clippedMask: false,
+            notes: "Universal tile grid entrance (auto-compresses step for large grids)"
         ),
         MotionRecipe(
             id: "rcp_text_mask",
             name: "Text Mask Reveal",
-            kind: .textReveal,
+            subject: .text,
+            role: .entrance,
             direction: .up,
             curveName: "Dease",
             bezier: BezierFit(x1: 0.16, y1: 1.0, x2: 0.30, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
             durationMs: 420,
-            staggerMs: 55,
-            itemCount: 3,
+            stagger: StaggerSpec(stepMs: 55, maxTotalDelayMs: 380, order: .reading, capStrategy: .compress),
             offsetPx: 18,
             fromOpacity: 0,
             toOpacity: 1,
             fromScale: 1,
             toScale: 1,
             clippedMask: true,
-            notes: "Masked line-by-line upward reveal"
+            notes: "Clipped line-by-line upward headline reveal"
         ),
         MotionRecipe(
             id: "rcp_text_blur",
             name: "Text Blur In",
-            kind: .textReveal,
+            subject: .text,
+            role: .entrance,
             direction: .up,
             curveName: "Dease 2",
             bezier: BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
             durationMs: 380,
-            staggerMs: 45,
-            itemCount: 3,
+            stagger: StaggerSpec(stepMs: 45, maxTotalDelayMs: 340, order: .reading, capStrategy: .compress),
             offsetPx: 10,
             fromOpacity: 0,
             toOpacity: 1,
@@ -433,18 +786,17 @@ public final class RecipeStore: @unchecked Sendable {
             toScale: 1,
             blurPx: 6,
             clippedMask: false,
-            notes: "Soft focus-in word/line stagger"
+            notes: "Soft focus-in word or line stagger"
         ),
         MotionRecipe(
             id: "rcp_slide_entrance",
-            name: "Slide-In Entrance",
-            kind: .entrance,
+            name: "Card Slide In",
+            subject: .card,
+            role: .entrance,
             direction: .up,
             curveName: "Dease 2",
             bezier: BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
             durationMs: 320,
-            staggerMs: nil,
-            itemCount: 1,
             offsetPx: 20,
             fromOpacity: 0,
             toOpacity: 1,
@@ -456,31 +808,63 @@ public final class RecipeStore: @unchecked Sendable {
         MotionRecipe(
             id: "rcp_sheet_rise",
             name: "Sheet Rise",
-            kind: .sheet,
+            subject: .sheet,
+            role: .entrance,
             direction: .up,
             curveName: "Dease",
             bezier: BezierFit(x1: 0.16, y1: 1.0, x2: 0.30, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
             durationMs: 380,
-            staggerMs: nil,
-            itemCount: 1,
             offsetPx: 36,
             fromOpacity: 0,
             toOpacity: 1,
             fromScale: 1,
             toScale: 1,
             clippedMask: true,
-            notes: "Bottom sheet slide-up presentation"
+            notes: "Bottom sheet presentation inside clipped viewport"
+        ),
+        MotionRecipe(
+            id: "rcp_modal_pop",
+            name: "Modal Pop",
+            subject: .modal,
+            role: .entrance,
+            direction: .none,
+            curveName: "Dease 3",
+            bezier: BezierFit(x1: 0.19, y1: 1.0, x2: 0.22, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
+            durationMs: 280,
+            offsetPx: 0,
+            fromOpacity: 0,
+            toOpacity: 1,
+            fromScale: 0.94,
+            toScale: 1.0,
+            clippedMask: false,
+            notes: "Restrained centered modal scale-in without overshoot"
+        ),
+        MotionRecipe(
+            id: "rcp_toast_drop",
+            name: "Toast Drop",
+            subject: .toast,
+            role: .entrance,
+            direction: .down,
+            curveName: "Dease 2",
+            bezier: BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
+            durationMs: 260,
+            offsetPx: 14,
+            fromOpacity: 0,
+            toOpacity: 1,
+            fromScale: 0.96,
+            toScale: 1.0,
+            clippedMask: false,
+            notes: "Compact top notification pill arrival"
         ),
         MotionRecipe(
             id: "rcp_soft_exit",
             name: "Soft Exit",
-            kind: .exit,
+            subject: .card,
+            role: .exit,
             direction: .down,
             curveName: "Fast Out",
             bezier: BezierFit(x1: 0.40, y1: 0.0, x2: 1.0, y2: 1.0, family: "Ease In", rmse: 0, rSquared: 1.0),
             durationMs: 180,
-            staggerMs: nil,
-            itemCount: 1,
             offsetPx: 12,
             fromOpacity: 1,
             toOpacity: 0,
@@ -490,22 +874,38 @@ public final class RecipeStore: @unchecked Sendable {
             notes: "Quick, quiet dismissal downward"
         ),
         MotionRecipe(
-            id: "rcp_card_pop",
-            name: "Card Pop",
-            kind: .pop,
-            direction: .none,
-            curveName: "Dease 3",
-            bezier: BezierFit(x1: 0.19, y1: 1.0, x2: 0.22, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
-            durationMs: 280,
-            staggerMs: nil,
-            itemCount: 1,
+            id: "rcp_tab_slide",
+            name: "Tab Indicator Slide",
+            subject: .tabs,
+            role: .transition,
+            direction: .right,
+            curveName: "Dease 2",
+            bezier: BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
+            durationMs: 240,
             offsetPx: 0,
-            fromOpacity: 0,
+            fromOpacity: 1,
             toOpacity: 1,
-            fromScale: 0.94,
-            toScale: 1.0,
+            fromScale: 1,
+            toScale: 1,
             clippedMask: false,
-            notes: "Restrained scale-in pop without bounce"
+            notes: "Shared-element segmented indicator glide"
+        ),
+        MotionRecipe(
+            id: "rcp_button_press",
+            name: "Button Press",
+            subject: .button,
+            role: .emphasis,
+            direction: .none,
+            curveName: "Dease 2",
+            bezier: BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0),
+            durationMs: 160,
+            offsetPx: 0,
+            fromOpacity: 1,
+            toOpacity: 0.86,
+            fromScale: 1.0,
+            toScale: 0.96,
+            clippedMask: false,
+            notes: "Crisp tactile press detent and release"
         )
     ]
 

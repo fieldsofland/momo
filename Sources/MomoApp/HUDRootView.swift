@@ -519,7 +519,7 @@ public struct HUDRootView: View {
                                 state.pickAndPasteRecipe(recipe)
                             } label: {
                                 HStack(spacing: 10) {
-                                    MotionRecipeGlyph(kind: recipe.kind, finish: finish, highlighted: isHovered)
+                                    MotionRecipeGlyph(subject: recipe.subject, role: recipe.role, finish: finish, highlighted: isHovered)
                                         .frame(width: 24, height: 14)
 
                                     Text(recipe.name)

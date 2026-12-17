@@ -55,11 +55,9 @@ public struct TrackpadCanvasView: View {
                         .allowsHitTesting(false)
                 }
 
-                // Quiet centered hint only while armed & idle
-                if state.phase == .armed && state.activeTouches.isEmpty {
-                    Text(state.waitingForFingerLift
-                         ? "Lift finger"
-                         : (state.isHandsFreeLocked ? "Locked  /  Move fingers" : "Draw motion"))
+                // Quiet centered hint only while armed, idle, and not counting down
+                if state.phase == .armed && state.countdownStep == 0 && state.activeTouches.isEmpty {
+                    Text(state.waitingForFingerLift ? "Lift finger" : "Draw motion")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(finish.primaryInk.opacity(0.40))
                         .allowsHitTesting(false)

@@ -49,6 +49,9 @@ func printUsage() {
       momo show <id>
           Print the saved JSON for a take ID.
 
+      momo import <path> [--dry-run] [--json] [--max <n>]
+          Scan a repository or folder for easing curves and spring presets and import them into Momo.
+
       momo collect [--dir ./dataset]
           Open the Dev Dataset Collector window to rapidly record labeled raw trackpad captures.
 
@@ -224,6 +227,59 @@ case "show":
         exit(0)
     } catch {
         FileHandle.standardError.write("Could not load take \(args[1]): \(error.localizedDescription)\n".data(using: .utf8)!)
+        exit(1)
+    }
+
+case "import":
+    guard args.count >= 2 else {
+        FileHandle.standardError.write("Missing path. Usage: momo import <directory-or-file> [--dry-run] [--json] [--max <n>]\n".data(using: .utf8)!)
+        exit(1)
+    }
+    let rawPath = (args[1] as NSString).expandingTildeInPath
+    let targetURL = URL(fileURLWithPath: rawPath)
+    let dryRun = args.contains("--dry-run")
+    let asJSON = args.contains("--json")
+    let maxResults = parseOption("--max", in: args).flatMap(Int.init) ?? 40
+    do {
+        let report = try CodebaseMotionImporter.importDirectory(
+            at: targetURL,
+            into: PresetStore(),
+            dryRun: dryRun,
+            maxResults: maxResults
+        )
+        if asJSON {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(report)
+            print(String(data: data, encoding: .utf8) ?? "{}")
+        } else {
+            print(report.summaryText)
+            let rows = dryRun ? report.discovered : report.imported.map {
+                DiscoveredMotionToken(
+                    name: $0.name,
+                    model: $0.model,
+                    bezier: $0.bezier,
+                    spring: $0.spring,
+                    durationMs: $0.durationMs,
+                    source: $0.source ?? "",
+                    notes: $0.notes
+                )
+            }
+            for item in rows {
+                let spec: String
+                if item.model == .spring, let s = item.spring {
+                    spec = "spring(stiffness: \(Int(round(s.stiffness))), damping: \(Int(round(s.damping))), mass: \(String(format: "%.1f", s.mass)))"
+                } else if let b = item.bezier {
+                    spec = b.css
+                } else {
+                    spec = ""
+                }
+                print("  \(item.name)  \(spec)  [\(item.source)]")
+            }
+        }
+        exit(0)
+    } catch {
+        FileHandle.standardError.write("Import failed: \(error.localizedDescription)\n".data(using: .utf8)!)
         exit(1)
     }
 

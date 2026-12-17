@@ -102,7 +102,7 @@ public final class HUDController: NSObject {
     private let hotkeyGuard = HotkeyAndGestureGuard()
     private let springSnapper = WindowSpringSnapper()
 
-    private let panelSize = CGSize(width: 512, height: 492)
+    private let panelSize = CGSize(width: 512, height: 512)
     private let clipboard = ClipboardDelivery()
     private let shadowInset: CGFloat = 76
     private let edgePadding: CGFloat = 20

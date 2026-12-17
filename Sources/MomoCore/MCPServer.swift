@@ -280,6 +280,52 @@ public final class MCPServer: @unchecked Sendable {
                 return toolResult(id: id, text: "Could not delete recipe: \(error.localizedDescription)", isError: true)
             }
 
+        case "import_from_codebase":
+            guard let rawPath = (args["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawPath.isEmpty else {
+                return toolResult(id: id, text: "Missing required argument: path", isError: true)
+            }
+            let expanded = (rawPath as NSString).expandingTildeInPath
+            let dryRun = (args["dryRun"] as? Bool) ?? false
+            let maxResults = max(1, min(100, (args["maxResults"] as? Int) ?? 40))
+            do {
+                let report = try CodebaseMotionImporter.importDirectory(
+                    at: URL(fileURLWithPath: expanded),
+                    into: presetStore,
+                    dryRun: dryRun,
+                    maxResults: maxResults
+                )
+                let discoveredPayload: [[String: Any]] = report.discovered.map { token in
+                    var d: [String: Any] = [
+                        "name": token.name,
+                        "kind": token.model == .spring ? "spring" : "easing",
+                        "source": token.source
+                    ]
+                    if let b = token.bezier {
+                        d["css"] = b.css
+                    }
+                    if let s = token.spring {
+                        d["stiffness"] = decimal(s.stiffness, places: 1)
+                        d["damping"] = decimal(s.damping, places: 1)
+                        d["mass"] = decimal(s.mass, places: 2)
+                    }
+                    return d
+                }
+                let payload: [String: Any] = [
+                    "rootPath": report.rootPath,
+                    "filesScanned": report.filesScanned,
+                    "dryRun": report.dryRun,
+                    "summary": report.summaryText,
+                    "importedCount": report.imported.count,
+                    "skippedDuplicates": report.skippedDuplicates,
+                    "imported": report.imported.map { presetPayload($0) },
+                    "discovered": discoveredPayload
+                ]
+                return toolResult(id: id, text: prettyJSON(payload), isError: false)
+            } catch {
+                return toolResult(id: id, text: "Codebase import failed: \(error.localizedDescription)", isError: true)
+            }
+
         default:
             return toolResult(id: id, text: "Unknown tool: \(name)", isError: true)
         }
@@ -682,6 +728,19 @@ public final class MCPServer: @unchecked Sendable {
                         "id": ["type": "string"],
                         "name": ["type": "string"]
                     ]
+                ]
+            ],
+            [
+                "name": "import_from_codebase",
+                "description": "Scan a local codebase or token folder (CSS, SCSS, Tailwind, TS/JS, React Native Reanimated, Framer Motion, SwiftUI, and W3C Design Tokens JSON) to automatically discover and import easing curves and spring presets into Momo.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "path": ["type": "string", "description": "Absolute or ~/ path to a repository directory or source file."],
+                        "dryRun": ["type": "boolean", "description": "When true, reports discovered curves and springs without modifying ~/.momo/presets.json."],
+                        "maxResults": ["type": "integer", "description": "Maximum number of unique motion tokens to import (default 40)."]
+                    ],
+                    "required": ["path"]
                 ]
             ]
         ]

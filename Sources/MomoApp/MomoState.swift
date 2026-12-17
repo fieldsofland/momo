@@ -47,6 +47,8 @@ public final class MomoState: ObservableObject {
     @Published public var anchor: ScreenAnchor = ScreenAnchor.loadSaved()
     @Published public var preferences = MomoPreferences.load()
     @Published public var isHoveringPill: Bool = false
+    @Published public var isImportingCodebase: Bool = false
+    @Published public var codebaseImportStatus: String = ""
 
     public var visibleCardSize: CGSize {
         switch phase {
@@ -64,7 +66,7 @@ public final class MomoState: ObservableObject {
         case .recipeEditor:
             return CGSize(width: 356, height: 274)
         case .settings:
-            return CGSize(width: 288, height: 316)
+            return CGSize(width: 288, height: 356)
         }
     }
 
@@ -585,6 +587,44 @@ public final class MomoState: ObservableObject {
         guard latest != presets else { return }
         presets = latest
         editor.updateExistingPresets(latest)
+    }
+
+    public func importFromCodebasePanel() {
+        guard !isImportingCodebase else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Import Curves from Codebase"
+        panel.message = "Choose a repository or folder to scan for easing curves and springs."
+        panel.prompt = "Import"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+
+        NSApp.activate(ignoringOtherApps: true)
+        let response = panel.runModal()
+        guard response == .OK, let url = panel.url else { return }
+
+        isImportingCodebase = true
+        codebaseImportStatus = "Scanning \(url.lastPathComponent)..."
+        let store = presetStore
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let report = try CodebaseMotionImporter.importDirectory(at: url, into: store, dryRun: false)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isImportingCodebase = false
+                    self.reloadPresets()
+                    self.codebaseImportStatus = report.summaryText
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isImportingCodebase = false
+                    self.codebaseImportStatus = "Import failed: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 
     // MARK: - Curve Editor

@@ -52,6 +52,20 @@ struct SettingsView: View {
                 }
                 hint("Hold to draw / Tap for curves")
                 Spacer()
+                row("Codebase") {
+                    Button(state.isImportingCodebase ? "Scanning..." : "Import Repo") {
+                        state.importFromCodebasePanel()
+                    }
+                    .buttonStyle(MotionKeycapStyle(finish: finish, compact: true))
+                    .disabled(state.isImportingCodebase)
+                    .help("Scan a repository for easing curves and spring presets")
+                }
+                if !state.codebaseImportStatus.isEmpty {
+                    hint(state.codebaseImportStatus)
+                } else {
+                    hint("Scans CSS, JS/TS, SwiftUI, and token files.")
+                }
+                Spacer()
                 row("Permissions") {
                     if state.isAccessibilityGranted {
                         HStack(spacing: 5) {

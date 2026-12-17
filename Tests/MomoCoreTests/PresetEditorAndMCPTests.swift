@@ -355,7 +355,8 @@ final class PresetEditorAndMCPTests: XCTestCase {
         XCTAssertEqual(names, [
             "record_motion", "list_takes", "get_take", "analyze_motion",
             "list_presets", "add_preset", "delete_preset",
-            "list_recipes", "add_recipe", "delete_recipe"
+            "list_recipes", "add_recipe", "delete_recipe",
+            "import_from_codebase"
         ])
         let add = try XCTUnwrap(tools.first { $0["name"] as? String == "add_preset" })
         let schema = try XCTUnwrap(add["inputSchema"] as? [String: Any])

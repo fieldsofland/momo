@@ -42,10 +42,14 @@ struct MotionRecipePreviewStage: View {
         let current = recipe
         ZStack {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(finish.isLightFinish ? Color.black.opacity(0.045) : Color.black.opacity(0.28))
+                .fill(
+                    finish.isLightFinish
+                        ? Color.black.opacity(0.045)
+                        : (finish.isFlatOLED ? Color.white.opacity(0.035) : Color.black.opacity(0.28))
+                )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(finish.subtleBorder.opacity(0.65), lineWidth: 0.5)
+                        .strokeBorder(finish.subtleBorder.opacity(finish.isFlatOLED ? 0.85 : 0.65), lineWidth: 0.5)
                 )
 
             Group {

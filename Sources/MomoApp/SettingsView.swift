@@ -125,12 +125,7 @@ struct SettingsView: View {
                         .frame(width: 82, height: 24)
                         .background {
                             if selected {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(LinearGradient(colors: [finish.keycapFaceTop, finish.keycapFaceBottom],
-                                                         startPoint: .top, endPoint: .bottom))
-                                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(finish.keycapInnerTop, lineWidth: 0.5))
-                                    .shadow(color: finish.keycapDropShadow, radius: 1.5, y: 1)
+                                KeycapFace(finish: finish, cornerRadius: 7)
                             }
                         }
                         .contentShape(Rectangle())
@@ -174,20 +169,25 @@ struct FinishSwatches: View {
     let compact: Bool
 
     var body: some View {
-        let size: CGFloat = compact ? 15 : 22
-        let dot: CGFloat = compact ? 10.5 : 16
-        HStack(spacing: 6) {
-            ForEach([MacBookFinish.spaceBlack, .spaceGray, .midnight, .starlight, .silver]) { finish in
+        let size: CGFloat = compact ? 15 : 20
+        let dot: CGFloat = compact ? 10.5 : 14.5
+        HStack(spacing: compact ? 5 : 5.5) {
+            ForEach([MacBookFinish.dynamicBlack, .spaceBlack, .spaceGray, .midnight, .starlight, .silver]) { finish in
                 let selected = state.finish == finish
                 Button {
                     withAnimation(MotionCurves.hoverSpring) { state.selectFinish(finish) }
                 } label: {
                     Circle()
                         .fill(finish.swatchColor)
-                        .overlay(Circle().strokeBorder(Color.white.opacity(finish.isLightFinish ? 0.55 : 0.22), lineWidth: 0.6))
+                        .overlay(
+                            Circle().strokeBorder(
+                                Color.white.opacity(finish.isFlatOLED ? 0.38 : (finish.isLightFinish ? 0.55 : 0.22)),
+                                lineWidth: finish.isFlatOLED ? 0.75 : 0.6
+                            )
+                        )
                         .frame(width: dot, height: dot)
                         .frame(width: size, height: size)
-                        .overlay(Circle().strokeBorder(state.finish.primaryInk.opacity(selected ? 0.75 : 0), lineWidth: 1))
+                        .overlay(Circle().strokeBorder(state.finish.primaryInk.opacity(selected ? 0.80 : 0), lineWidth: 1))
                         .contentShape(Circle())
                 }
                 .buttonStyle(TactilePressStyle())

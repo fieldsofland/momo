@@ -639,35 +639,43 @@ public struct HUDRootView: View {
 
     private func aluminumShell(cornerRadius: CGFloat, finish: MacBookFinish) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: finish.chassisGradient,
-                        startPoint: .top,
-                        endPoint: .bottom
+            if finish.isFlatOLED {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color.black)
+
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.11), lineWidth: 0.75)
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: finish.chassisGradient,
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                )
 
-            Image(nsImage: MetallicNoiseTexture.tileImage)
-                .resizable(resizingMode: .tile)
-                .opacity(finish.isLightFinish ? 0.05 : 0.032)
-                .blendMode(.overlay)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .allowsHitTesting(false)
+                Image(nsImage: MetallicNoiseTexture.tileImage)
+                    .resizable(resizingMode: .tile)
+                    .opacity(finish.isLightFinish ? 0.05 : 0.032)
+                    .blendMode(.overlay)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    .allowsHitTesting(false)
 
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            finish.specularTopHighlight,
-                            finish.subtleBorder,
-                            Color.black.opacity(finish.isLightFinish ? 0.16 : 0.48)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1.0
-                )
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                finish.specularTopHighlight,
+                                finish.subtleBorder,
+                                Color.black.opacity(finish.isLightFinish ? 0.16 : 0.48)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1.0
+                    )
+            }
         }
     }
 }

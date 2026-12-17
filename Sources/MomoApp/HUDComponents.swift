@@ -260,38 +260,46 @@ public struct MotionKeycapStyle: ButtonStyle {
                 .frame(height: 24)
                 .background(
                     ZStack {
-                        // Tactile keycap face gradient
-                        RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        finish.keycapFaceTop.opacity(pressed ? 0.65 : (1.0 + topBoost * 3.0)),
-                                        finish.keycapFaceBottom.opacity(pressed ? 0.85 : 1.0)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
+                        if finish.isFlatOLED {
+                            let fillAlpha = pressed ? 0.07 : (prominent ? 0.16 : (isHovered ? 0.145 : 0.10))
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .fill(Color.white.opacity(fillAlpha))
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(Color.white.opacity(prominent ? 0.18 : 0.11), lineWidth: 0.6)
+                        } else {
+                            // Tactile keycap face gradient
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            finish.keycapFaceTop.opacity(pressed ? 0.65 : (1.0 + topBoost * 3.0)),
+                                            finish.keycapFaceBottom.opacity(pressed ? 0.85 : 1.0)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
                                 )
-                            )
 
-                        // Inner specular top lip & recessed bottom shade (FactMachine Plastic3D recipe)
-                        RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        pressed ? finish.keycapInnerBottom : finish.keycapInnerTop,
-                                        Color.clear,
-                                        pressed ? finish.keycapInnerTop.opacity(0.45) : finish.keycapInnerBottom
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 1.0
-                            )
-                            .padding(0.5)
+                            // Inner specular top lip & recessed bottom shade (FactMachine Plastic3D recipe)
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            pressed ? finish.keycapInnerBottom : finish.keycapInnerTop,
+                                            Color.clear,
+                                            pressed ? finish.keycapInnerTop.opacity(0.45) : finish.keycapInnerBottom
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 1.0
+                                )
+                                .padding(0.5)
 
-                        // Crisp 1-pixel outer hairline
-                        RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .strokeBorder(finish.keycapHairline, lineWidth: 0.6)
+                            // Crisp 1-pixel outer hairline
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(finish.keycapHairline, lineWidth: 0.6)
+                        }
                     }
                 )
                 .shadow(
@@ -356,19 +364,24 @@ struct DurationStatusCapsule: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(finish.recessedCapsuleFill)
 
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.black.opacity(finish.isLightFinish ? 0.18 : 0.48),
-                                Color.clear,
-                                finish.specularTopHighlight.opacity(finish.isLightFinish ? 0.65 : 0.16)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
+                if finish.isFlatOLED {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                } else {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.black.opacity(finish.isLightFinish ? 0.18 : 0.48),
+                                    Color.clear,
+                                    finish.specularTopHighlight.opacity(finish.isLightFinish ? 0.65 : 0.16)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.75
+                        )
+                }
             }
         )
         .overlay { if !label.isEmpty { ClipboardSheen(progress: progress) } }
@@ -389,36 +402,44 @@ public struct EtchedGlassSurface: View {
 
     public var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: finish.trackpadGradient,
-                        startPoint: .top,
-                        endPoint: .bottom
+            if finish.isFlatOLED {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color.black)
+
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.085), lineWidth: 0.6)
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: finish.trackpadGradient,
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                )
 
-            Image(nsImage: MetallicNoiseTexture.tileImage)
-                .resizable(resizingMode: .tile)
-                .opacity(finish.isLightFinish ? 0.05 : 0.032)
-                .blendMode(.overlay)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .allowsHitTesting(false)
+                Image(nsImage: MetallicNoiseTexture.tileImage)
+                    .resizable(resizingMode: .tile)
+                    .opacity(finish.isLightFinish ? 0.05 : 0.032)
+                    .blendMode(.overlay)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    .allowsHitTesting(false)
 
-            // Recessed bezel lighting: darker upper inset shadow + subtle reflected lower lip
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.black.opacity(finish.isLightFinish ? 0.22 : 0.54),
-                            Color.black.opacity(finish.isLightFinish ? 0.06 : 0.14),
-                            finish.specularTopHighlight.opacity(finish.isLightFinish ? 0.62 : 0.16)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1.1
-                )
+                // Recessed bezel lighting: darker upper inset shadow + subtle reflected lower lip
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.black.opacity(finish.isLightFinish ? 0.22 : 0.54),
+                                Color.black.opacity(finish.isLightFinish ? 0.06 : 0.14),
+                                finish.specularTopHighlight.opacity(finish.isLightFinish ? 0.62 : 0.16)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1.1
+                    )
+            }
         }
     }
 }

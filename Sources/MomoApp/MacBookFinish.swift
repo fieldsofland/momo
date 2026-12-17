@@ -5,6 +5,7 @@ import AppKit
 
 /// Authentic anodized MacBook aluminum & glass finishes matching Apple hardware.
 public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable {
+    case dynamicBlack = "dynamic_black"
     case spaceGray = "space_gray"
     case spaceBlack = "space_black"
     case midnight = "midnight"
@@ -15,6 +16,7 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
 
     public var displayTitle: String {
         switch self {
+        case .dynamicBlack: return "Dynamic Black"
         case .spaceGray: return "Space Gray"
         case .spaceBlack: return "Space Black"
         case .midnight: return "Midnight"
@@ -27,9 +29,15 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
         self == .silver || self == .starlight
     }
 
+    /// True flat-black OLED / Apple Dynamic Island finish (no aluminum gradient, noise, or 3D bevels).
+    public var isFlatOLED: Bool {
+        self == .dynamicBlack
+    }
+
     /// Swatch dot color in top bezel
     public var swatchColor: Color {
         switch self {
+        case .dynamicBlack: return Color.black
         case .spaceGray: return Color(red: 0.43, green: 0.45, blue: 0.48)
         case .spaceBlack: return Color(red: 0.16, green: 0.17, blue: 0.18)
         case .midnight: return Color(red: 0.16, green: 0.21, blue: 0.29)
@@ -41,6 +49,8 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     /// Outer chamfered anodized aluminum deck gradient
     public var chassisGradient: [Color] {
         switch self {
+        case .dynamicBlack:
+            return [Color.black, Color.black]
         case .spaceGray:
             return [Color(red: 0.30, green: 0.315, blue: 0.335), Color(red: 0.22, green: 0.23, blue: 0.25)]
         case .spaceBlack:
@@ -57,6 +67,8 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     /// Recessed matte etched glass trackpad surface gradient
     public var trackpadGradient: [Color] {
         switch self {
+        case .dynamicBlack:
+            return [Color.black, Color.black]
         case .spaceGray:
             return [Color(red: 0.225, green: 0.235, blue: 0.255), Color(red: 0.195, green: 0.205, blue: 0.22)]
         case .spaceBlack:
@@ -72,37 +84,48 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
 
     /// Preview stage recessed well background
     public var stageWellColor: Color {
-        isLightFinish
+        if isFlatOLED {
+            return Color.black
+        }
+        return isLightFinish
             ? Color(red: 0.13, green: 0.14, blue: 0.16).opacity(0.92)
             : Color(red: 0.055, green: 0.06, blue: 0.07).opacity(0.88)
     }
 
     public var primaryInk: Color {
-        isLightFinish ? Color(red: 0.12, green: 0.13, blue: 0.15) : Color.white.opacity(0.92)
+        if isFlatOLED { return Color.white.opacity(0.95) }
+        return isLightFinish ? Color(red: 0.12, green: 0.13, blue: 0.15) : Color.white.opacity(0.92)
     }
 
     public var secondaryInk: Color {
-        isLightFinish ? Color(red: 0.24, green: 0.25, blue: 0.28).opacity(0.75) : Color.white.opacity(0.55)
+        if isFlatOLED { return Color.white.opacity(0.52) }
+        return isLightFinish ? Color(red: 0.24, green: 0.25, blue: 0.28).opacity(0.75) : Color.white.opacity(0.55)
     }
 
     public var subtleFill: Color {
-        isLightFinish ? Color.black.opacity(0.08) : Color.white.opacity(0.08)
+        if isFlatOLED { return Color.white.opacity(0.065) }
+        return isLightFinish ? Color.black.opacity(0.08) : Color.white.opacity(0.08)
     }
 
     public var subtleBorder: Color {
-        isLightFinish ? Color.black.opacity(0.14) : Color.white.opacity(0.13)
+        if isFlatOLED { return Color.white.opacity(0.11) }
+        return isLightFinish ? Color.black.opacity(0.14) : Color.white.opacity(0.13)
     }
 
     public var specularTopHighlight: Color {
-        isLightFinish ? Color.white.opacity(0.65) : Color.white.opacity(0.16)
+        if isFlatOLED { return Color.white.opacity(0.12) }
+        return isLightFinish ? Color.white.opacity(0.65) : Color.white.opacity(0.16)
     }
 
     public var padGridLine: Color {
-        isLightFinish ? Color.black.opacity(0.07) : Color.white.opacity(0.055)
+        if isFlatOLED { return Color.white.opacity(0.05) }
+        return isLightFinish ? Color.black.opacity(0.07) : Color.white.opacity(0.055)
     }
 
     public var accentColor: Color {
         switch self {
+        case .dynamicBlack:
+            return Color.white.opacity(0.96) // Pure crisp Dynamic Island white
         case .midnight:
             return Color(red: 0.75, green: 0.92, blue: 1.00) // Cool pearl-ice
         case .silver, .starlight:
@@ -117,6 +140,7 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     /// Incandescent contact core right under the finger tip
     public var inkCore: Color {
         switch self {
+        case .dynamicBlack: return Color.white
         case .midnight: return Color(red: 0.97, green: 0.99, blue: 1.00)
         case .silver, .starlight: return Color(red: 1.00, green: 0.995, blue: 0.96)
         case .spaceBlack, .spaceGray: return Color(red: 1.00, green: 0.97, blue: 0.92)
@@ -126,6 +150,7 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     /// Inner luminous halo around the contact core
     public var inkInnerLight: Color {
         switch self {
+        case .dynamicBlack: return Color.white.opacity(0.88)
         case .midnight: return Color(red: 0.75, green: 0.92, blue: 1.00)
         case .silver, .starlight: return Color(red: 1.00, green: 0.91, blue: 0.71)
         case .spaceBlack, .spaceGray: return Color(red: 1.00, green: 0.83, blue: 0.60)
@@ -135,6 +160,7 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     /// Cooling trail RGB components (hot -> old)
     public var inkHotRGB: (Double, Double, Double) {
         switch self {
+        case .dynamicBlack: return (1.00, 1.00, 1.00)
         case .midnight: return (0.97, 0.99, 1.00)
         case .silver, .starlight: return (1.00, 0.98, 0.91)
         case .spaceBlack, .spaceGray: return (1.00, 0.955, 0.88)
@@ -143,6 +169,7 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
 
     public var inkCoolRGB: (Double, Double, Double) {
         switch self {
+        case .dynamicBlack: return (0.62, 0.64, 0.68)
         case .midnight: return (0.51, 0.73, 0.89)
         case .silver, .starlight: return (0.58, 0.39, 0.20)
         case .spaceBlack, .spaceGray: return (0.94, 0.58, 0.40)
@@ -152,6 +179,7 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     /// Settled post-reveal hairline vector stroke
     public var settledCurveInk: Color {
         switch self {
+        case .dynamicBlack: return Color.white.opacity(0.92)
         case .midnight: return Color(red: 0.88, green: 0.91, blue: 0.95)
         case .silver, .starlight: return Color(red: 0.20, green: 0.195, blue: 0.22)
         case .spaceBlack, .spaceGray: return Color(red: 0.925, green: 0.915, blue: 0.89)
@@ -162,6 +190,7 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
 
     public var keycapFaceTop: Color {
         switch self {
+        case .dynamicBlack: return Color.white.opacity(0.11)
         case .midnight: return Color(red: 0.80, green: 0.89, blue: 1.00).opacity(0.15)
         case .silver, .starlight: return Color.white.opacity(0.54)
         case .spaceBlack, .spaceGray: return Color.white.opacity(0.135)
@@ -170,6 +199,7 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
 
     public var keycapFaceBottom: Color {
         switch self {
+        case .dynamicBlack: return Color.white.opacity(0.11)
         case .midnight: return Color(red: 0.65, green: 0.78, blue: 0.94).opacity(0.085)
         case .silver, .starlight: return Color.white.opacity(0.28)
         case .spaceBlack, .spaceGray: return Color.white.opacity(0.085)
@@ -177,11 +207,13 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     }
 
     public var keycapHairline: Color {
-        isLightFinish ? Color.black.opacity(0.20) : Color.black.opacity(0.46)
+        if isFlatOLED { return Color.white.opacity(0.13) }
+        return isLightFinish ? Color.black.opacity(0.20) : Color.black.opacity(0.46)
     }
 
     public var keycapInnerTop: Color {
         switch self {
+        case .dynamicBlack: return Color.clear
         case .midnight: return Color(red: 0.86, green: 0.95, blue: 1.00).opacity(0.26)
         case .silver, .starlight: return Color.white.opacity(0.84)
         case .spaceBlack, .spaceGray: return Color.white.opacity(0.22)
@@ -189,19 +221,23 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     }
 
     public var keycapInnerBottom: Color {
-        isLightFinish ? Color.black.opacity(0.08) : Color.black.opacity(0.22)
+        if isFlatOLED { return Color.clear }
+        return isLightFinish ? Color.black.opacity(0.08) : Color.black.opacity(0.22)
     }
 
     public var keycapDropShadow: Color {
-        isLightFinish ? Color.black.opacity(0.14) : Color.black.opacity(0.32)
+        if isFlatOLED { return Color.clear }
+        return isLightFinish ? Color.black.opacity(0.14) : Color.black.opacity(0.32)
     }
 
     public var recessedCapsuleFill: Color {
-        isLightFinish ? Color.black.opacity(0.085) : Color.black.opacity(0.34)
+        if isFlatOLED { return Color.white.opacity(0.06) }
+        return isLightFinish ? Color.black.opacity(0.085) : Color.black.opacity(0.34)
     }
 
     public var checkInk: Color {
         switch self {
+        case .dynamicBlack: return Color.white
         case .midnight: return Color(red: 0.95, green: 0.98, blue: 1.00)
         case .silver, .starlight: return Color(red: 0.43, green: 0.29, blue: 0.14)
         case .spaceBlack, .spaceGray: return Color(red: 1.00, green: 0.97, blue: 0.92)
@@ -209,7 +245,8 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
     }
 
     public var rowHoverFill: Color {
-        isLightFinish ? Color.black.opacity(0.065) : Color.white.opacity(0.085)
+        if isFlatOLED { return Color.white.opacity(0.08) }
+        return isLightFinish ? Color.black.opacity(0.065) : Color.white.opacity(0.085)
     }
 
     /// Auto-detect sensible default finish for this Mac, falling back to Space Gray / Space Black.

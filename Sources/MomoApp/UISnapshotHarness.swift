@@ -299,6 +299,7 @@ public enum UISnapshotHarness {
 
         // 12–15. Alternate MacBook Aluminum Finishes (Light-sweep reveal on #25 showing finish-adaptive luminous ink)
         let finishes: [(MacBookFinish, String)] = [
+            (.dynamicBlack, "12a_finish_dynamic_black.png"),
             (.spaceGray, "12_finish_space_gray.png"),
             (.midnight, "13_finish_midnight.png"),
             (.silver, "14_finish_silver.png"),
@@ -325,6 +326,52 @@ public enum UISnapshotHarness {
                     state.phase = .armed
                 }
             }
+        }
+
+        // 12b–12e. Dynamic Black (Flat OLED / Dynamic Island) across Standby, Curves, Motion & Settings
+        captureState(
+            filename: "12b_dynamic_black_pill.png",
+            title: "Dynamic Black: Standby Pill",
+            subtitle: "Flat #000000 Dynamic Island pill"
+        ) { state in
+            state.finish = .dynamicBlack
+            state.phase = .standby
+            state.isHoveringPill = false
+        }
+
+        captureState(
+            filename: "12c_dynamic_black_curves.png",
+            title: "Dynamic Black: Curves Drawer",
+            subtitle: "Flat #000000 OLED drawer with crisp hairlines"
+        ) { state in
+            state.finish = .dynamicBlack
+            state.phase = .menu
+            state.menuPage = .curves
+            state.hoveredPresetId = state.presets.first?.id
+        }
+
+        captureState(
+            filename: "12d_dynamic_black_motion.png",
+            title: "Dynamic Black: Motion Drawer",
+            subtitle: "Flat #000000 OLED Motion page"
+        ) { state in
+            state.finish = .dynamicBlack
+            state.phase = .menu
+            state.menuPage = .motions
+            if let first = state.recipes.first {
+                state.hoveredRecipeId = first.id
+                state.previewedRecipeId = first.id
+            }
+            state.forcedRecipePreviewPhase = 0.72
+        }
+
+        captureState(
+            filename: "12e_dynamic_black_settings.png",
+            title: "Dynamic Black: Settings",
+            subtitle: "Flat #000000 OLED Settings"
+        ) { state in
+            state.finish = .dynamicBlack
+            state.phase = .settings
         }
 
         // 16. Curve Editor: Easing with an overshooting handle mid-drag

@@ -735,19 +735,24 @@ struct RecessedWell: View {
         ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(finish.recessedCapsuleFill)
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.black.opacity(finish.isLightFinish ? 0.18 : 0.48),
-                            Color.clear,
-                            finish.specularTopHighlight.opacity(finish.isLightFinish ? 0.65 : 0.16)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
-                )
+            if finish.isFlatOLED {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.6)
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.black.opacity(finish.isLightFinish ? 0.18 : 0.48),
+                                Color.clear,
+                                finish.specularTopHighlight.opacity(finish.isLightFinish ? 0.65 : 0.16)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+            }
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder((highlight ?? .clear).opacity(0.75), lineWidth: 1)
         }
@@ -761,20 +766,27 @@ struct KeycapFace: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(LinearGradient(colors: [finish.keycapFaceTop, finish.keycapFaceBottom], startPoint: .top, endPoint: .bottom))
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [finish.keycapInnerTop, Color.clear, finish.keycapInnerBottom],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1
-                )
-                .padding(0.5)
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(finish.keycapHairline, lineWidth: 0.6)
+            if finish.isFlatOLED {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color.white.opacity(0.13))
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(LinearGradient(colors: [finish.keycapFaceTop, finish.keycapFaceBottom], startPoint: .top, endPoint: .bottom))
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [finish.keycapInnerTop, Color.clear, finish.keycapInnerBottom],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
+                    .padding(0.5)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(finish.keycapHairline, lineWidth: 0.6)
+            }
         }
         .shadow(color: finish.keycapDropShadow, radius: 1.5, x: 0, y: 1)
     }

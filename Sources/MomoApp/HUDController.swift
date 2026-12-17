@@ -7,6 +7,11 @@ import MomoCore
 final class FloatingHUDPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        // Allow the transparent shadow buffer to extend past screen.visibleFrame so the
+        // visible card stays pinned cleanly at edgePadding with zero shadow clipping.
+        frameRect
+    }
 }
 
 /// Transparent click-through hosting view:
@@ -97,9 +102,9 @@ public final class HUDController: NSObject {
     private let hotkeyGuard = HotkeyAndGestureGuard()
     private let springSnapper = WindowSpringSnapper()
 
-    private let panelSize = CGSize(width: 416, height: 404)
+    private let panelSize = CGSize(width: 512, height: 492)
     private let clipboard = ClipboardDelivery()
-    private let shadowInset: CGFloat = 28
+    private let shadowInset: CGFloat = 76
     private let edgePadding: CGFloat = 20
 
     private var panel: FloatingHUDPanel?

@@ -7,14 +7,39 @@ import MomoCore
 /// Miniature 60fps programmatic motion preview driven by the recipe's exact easing curve,
 /// universal count-agnostic stagger formula, travel offset, opacity, scale, blur, and clip mask.
 struct MotionRecipePreviewStage: View {
-    let recipe: MotionRecipe
+    let targetRecipe: MotionRecipe
     let finish: MacBookFinish
     var isAnimating: Bool = true
     var forcedPhase: Double? = nil
 
+    @State private var displayedRecipe: MotionRecipe
+    @State private var switchOpacity: Double = 1.0
+    @State private var switchTask: Task<Void, Never>? = nil
     @State private var startDate = Date()
 
+    init(
+        recipe: MotionRecipe,
+        finish: MacBookFinish,
+        isAnimating: Bool = true,
+        forcedPhase: Double? = nil
+    ) {
+        self.targetRecipe = recipe
+        self.finish = finish
+        self.isAnimating = isAnimating
+        self.forcedPhase = forcedPhase
+        self._displayedRecipe = State(initialValue: recipe)
+    }
+
+    private var recipe: MotionRecipe {
+        forcedPhase != nil ? targetRecipe : displayedRecipe
+    }
+
+    private static func stageIdentity(for r: MotionRecipe) -> String {
+        "\(r.id)|\(r.subject.rawValue)|\(r.role.rawValue)"
+    }
+
     var body: some View {
+        let current = recipe
         ZStack {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(finish.isLightFinish ? Color.black.opacity(0.045) : Color.black.opacity(0.28))
@@ -25,99 +50,194 @@ struct MotionRecipePreviewStage: View {
 
             Group {
                 if let forcedPhase {
-                    stageContent(elapsedMs: forcedPhase * recipe.totalCycleMs)
+                    stageContent(for: current, elapsedMs: forcedPhase * current.totalCycleMs)
                 } else if isAnimating {
                     TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-                        let activeMs = max(160.0, recipe.totalCycleMs)
-                        let elapsed = context.date.timeIntervalSince(startDate) * 1000.0
-
-                        if recipe.role == .exit {
-                            // Resting hold -> graceful exit -> quiet empty pause -> soft fade back in
-                            let restMs = 780.0
-                            let emptyMs = 680.0
-                            let resetFadeMs = 220.0
-                            let periodMs = restMs + activeMs + emptyMs + resetFadeMs
-                            let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
-                            if modMs < restMs {
-                                stageContent(elapsedMs: 0)
-                            } else if modMs < restMs + activeMs {
-                                stageContent(elapsedMs: modMs - restMs)
-                            } else if modMs < restMs + activeMs + emptyMs {
-                                stageContent(elapsedMs: activeMs)
-                                    .opacity(0)
-                            } else {
-                                let u = (modMs - (restMs + activeMs + emptyMs)) / resetFadeMs
-                                let fade = CurveMath.evalCubicBezier(x: u, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
-                                stageContent(elapsedMs: 0)
-                                    .opacity(fade)
-                            }
-                        } else if recipe.role == .ambient {
-                            // Continuous calm ambient cycle (e.g. shimmer sweep)
-                            let sweepMs = max(700.0, activeMs)
-                            let restMs = 420.0
-                            let periodMs = sweepMs + restMs
-                            let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
-                            stageContent(elapsedMs: min(sweepMs, modMs) * (activeMs / sweepMs))
-                        } else if recipe.role == .emphasis || recipe.role == .transition {
-                            // Interactive micro-motion: rest -> forward -> hold -> return -> long calm pause
-                            let leadMs = 420.0
-                            let holdMs = 520.0
-                            let restMs = 1100.0
-                            let periodMs = leadMs + activeMs + holdMs + activeMs + restMs
-                            let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
-                            if modMs < leadMs {
-                                stageContent(elapsedMs: 0)
-                            } else if modMs < leadMs + activeMs {
-                                stageContent(elapsedMs: modMs - leadMs)
-                            } else if modMs < leadMs + activeMs + holdMs {
-                                stageContent(elapsedMs: activeMs)
-                            } else if modMs < leadMs + activeMs + holdMs + activeMs {
-                                let back = (leadMs + activeMs + holdMs + activeMs) - modMs
-                                stageContent(elapsedMs: back)
-                            } else {
-                                stageContent(elapsedMs: 0)
-                            }
-                        } else {
-                            // Entrance plays -> calm 1.35s settled pause -> soft 200ms fade out -> 260ms breath -> repeat
-                            let holdMs = 1350.0
-                            let fadeOutMs = 200.0
-                            let breathMs = 260.0
-                            let periodMs = activeMs + holdMs + fadeOutMs + breathMs
-                            let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
-                            if modMs <= activeMs + holdMs {
-                                stageContent(elapsedMs: min(activeMs, modMs))
-                            } else if modMs <= activeMs + holdMs + fadeOutMs {
-                                let u = (modMs - (activeMs + holdMs)) / fadeOutMs
-                                let fade = 1.0 - CurveMath.evalCubicBezier(x: u, x1: 0.4, y1: 0.0, x2: 1.0, y2: 1.0)
-                                stageContent(elapsedMs: activeMs)
-                                    .opacity(max(0, fade))
-                            } else {
-                                stageContent(elapsedMs: 0)
-                                    .opacity(0)
-                            }
-                        }
+                        let elapsed = max(0.0, context.date.timeIntervalSince(startDate) * 1000.0)
+                        let sample = Self.loopSample(for: current, elapsedMs: elapsed)
+                        stageContent(for: current, elapsedMs: sample.stageElapsedMs)
+                            .opacity(sample.opacity)
                     }
                 } else {
                     // Resting calm state: show clean settled composition
-                    let restMs: Double = (recipe.role == .exit || recipe.role == .emphasis) ? 0 : recipe.totalCycleMs
-                    stageContent(elapsedMs: restMs)
+                    let restMs: Double = (current.role == .exit || current.role == .emphasis) ? 0 : current.totalCycleMs
+                    stageContent(for: current, elapsedMs: restMs)
                 }
             }
-            .id(recipe.id)
-            .transition(.opacity)
-            .animation(MotionCurves.contentReveal, value: recipe.id)
+            .opacity(forcedPhase != nil ? 1.0 : switchOpacity)
         }
-        .onChange(of: recipe.id) { _, _ in
-            startDate = Date()
+        .onChange(of: targetRecipe) { _, next in
+            guard forcedPhase == nil else {
+                displayedRecipe = next
+                return
+            }
+            if Self.stageIdentity(for: next) == Self.stageIdentity(for: displayedRecipe) {
+                // Live parameter tweak inside the editor on the same specimen: update immediately in place
+                displayedRecipe = next
+                return
+            }
+            // Sequential fade-out before swapping and starting the next animation (no overlap)
+            switchTask?.cancel()
+            withAnimation(MotionCurves.contentExit) {
+                switchOpacity = 0.0
+            }
+            switchTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 115_000_000)
+                guard !Task.isCancelled else { return }
+                displayedRecipe = next
+                startDate = Date()
+                withAnimation(MotionCurves.contentReveal) {
+                    switchOpacity = 1.0
+                }
+            }
         }
         .onChange(of: isAnimating) { _, animating in
-            if animating { startDate = Date() }
+            if animating {
+                startDate = Date()
+            }
+        }
+        .onDisappear {
+            switchTask?.cancel()
+            switchTask = nil
+        }
+    }
+
+    /// Computes `(stageElapsedMs, opacity)` for every motion role so EVERY animation smoothly
+    /// fades out to 0 with a quiet breath before the next repetition begins.
+    private static func loopSample(for recipe: MotionRecipe, elapsedMs: Double) -> (stageElapsedMs: Double, opacity: Double) {
+        let activeMs = max(160.0, recipe.totalCycleMs)
+        let fadeOutMs = 220.0
+        let breathMs = 260.0
+        let fadeInMs = 180.0
+
+        func easeOut(_ u: Double) -> Double {
+            max(0, min(1, CurveMath.evalCubicBezier(x: max(0, min(1, u)), x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)))
+        }
+        func easeIn(_ u: Double) -> Double {
+            max(0, min(1, CurveMath.evalCubicBezier(x: max(0, min(1, u)), x1: 0.4, y1: 0.0, x2: 1.0, y2: 1.0)))
+        }
+
+        switch recipe.role {
+        case .entrance:
+            // Entrance plays -> calm 1.35s settled hold -> smooth fade out -> quiet breath -> repeat
+            let holdMs = 1350.0
+            let periodMs = activeMs + holdMs + fadeOutMs + breathMs
+            let modMs = elapsedMs.truncatingRemainder(dividingBy: periodMs)
+            if modMs <= activeMs + holdMs {
+                return (min(activeMs, modMs), 1.0)
+            } else if modMs <= activeMs + holdMs + fadeOutMs {
+                let u = (modMs - (activeMs + holdMs)) / fadeOutMs
+                return (activeMs, 1.0 - easeIn(u))
+            } else {
+                return (0, 0.0)
+            }
+
+        case .exit:
+            // Resting hold -> graceful exit -> smooth fade out of remaining frame -> empty breath -> soft fade back in
+            let restMs = 740.0
+            let exitBreathMs = 320.0
+            let bodyMs = restMs + activeMs + fadeOutMs + exitBreathMs
+            let repeatPeriodMs = fadeInMs + bodyMs
+            let isFirstCycle = elapsedMs < bodyMs
+            let localMs: Double
+            if isFirstCycle {
+                localMs = elapsedMs + fadeInMs
+            } else {
+                localMs = (elapsedMs - bodyMs).truncatingRemainder(dividingBy: repeatPeriodMs)
+            }
+
+            if localMs < fadeInMs {
+                return (0, easeOut(localMs / fadeInMs))
+            } else if localMs < fadeInMs + restMs {
+                return (0, 1.0)
+            } else if localMs < fadeInMs + restMs + activeMs {
+                return (localMs - (fadeInMs + restMs), 1.0)
+            } else if localMs < fadeInMs + restMs + activeMs + fadeOutMs {
+                let u = (localMs - (fadeInMs + restMs + activeMs)) / fadeOutMs
+                return (activeMs, 1.0 - easeIn(u))
+            } else {
+                return (0, 0.0)
+            }
+
+        case .emphasis, .transition:
+            // Rest -> forward -> hold -> return -> settle -> smooth fade out -> quiet breath -> soft fade back in
+            let leadMs = 260.0
+            let holdMs = 460.0
+            let settleMs = 620.0
+            let bodyMs = leadMs + activeMs + holdMs + activeMs + settleMs + fadeOutMs + breathMs
+            let repeatPeriodMs = fadeInMs + bodyMs
+            let isFirstCycle = elapsedMs < bodyMs
+            let localMs: Double
+            if isFirstCycle {
+                localMs = elapsedMs + fadeInMs
+            } else {
+                localMs = (elapsedMs - bodyMs).truncatingRemainder(dividingBy: repeatPeriodMs)
+            }
+
+            let t0 = fadeInMs
+            let t1 = t0 + leadMs
+            let t2 = t1 + activeMs
+            let t3 = t2 + holdMs
+            let t4 = t3 + activeMs
+            let t5 = t4 + settleMs
+            let t6 = t5 + fadeOutMs
+
+            if localMs < t0 {
+                return (0, easeOut(localMs / fadeInMs))
+            } else if localMs < t1 {
+                return (0, 1.0)
+            } else if localMs < t2 {
+                return (localMs - t1, 1.0)
+            } else if localMs < t3 {
+                return (activeMs, 1.0)
+            } else if localMs < t4 {
+                return (t4 - localMs, 1.0)
+            } else if localMs < t5 {
+                return (0, 1.0)
+            } else if localMs < t6 {
+                let u = (localMs - t5) / fadeOutMs
+                return (0, 1.0 - easeIn(u))
+            } else {
+                return (0, 0.0)
+            }
+
+        case .ambient:
+            // Calm sweep -> brief hold -> smooth fade out -> quiet breath -> soft fade back in
+            let sweepMs = max(700.0, activeMs)
+            let settleMs = 360.0
+            let bodyMs = sweepMs + settleMs + fadeOutMs + breathMs
+            let repeatPeriodMs = fadeInMs + bodyMs
+            let isFirstCycle = elapsedMs < bodyMs
+            let localMs: Double
+            if isFirstCycle {
+                localMs = elapsedMs + fadeInMs
+            } else {
+                localMs = (elapsedMs - bodyMs).truncatingRemainder(dividingBy: repeatPeriodMs)
+            }
+
+            let t0 = fadeInMs
+            let t1 = t0 + sweepMs
+            let t2 = t1 + settleMs
+            let t3 = t2 + fadeOutMs
+
+            if localMs < t0 {
+                return (0, easeOut(localMs / fadeInMs))
+            } else if localMs < t1 {
+                return ((localMs - t0) * (activeMs / sweepMs), 1.0)
+            } else if localMs < t2 {
+                return (activeMs, 1.0)
+            } else if localMs < t3 {
+                let u = (localMs - t2) / fadeOutMs
+                return (activeMs, 1.0 - easeIn(u))
+            } else {
+                return (0, 0.0)
+            }
         }
     }
 
     @ViewBuilder
-    private func stageContent(elapsedMs: Double) -> some View {
-        switch recipe.subject {
+    private func stageContent(for r: MotionRecipe, elapsedMs: Double) -> some View {
+        switch r.subject {
         case .list:
             listRowsPreview(elapsedMs: elapsedMs)
         case .text:

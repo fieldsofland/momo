@@ -59,6 +59,13 @@ public struct HUDRootView: View {
             }
             .frame(width: cardSize.width, height: cardSize.height)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .onHover { hovering in
+                if state.phase == .standby {
+                    state.isHoveringPill = hovering
+                } else {
+                    state.isHoveringPill = false
+                }
+            }
             .shadow(
                 color: Color.black.opacity(state.phase == .standby ? 0.30 : 0.44),
                 radius: state.phase == .standby ? 10 : 22,
@@ -68,13 +75,6 @@ public struct HUDRootView: View {
             .padding(shadowInset)
             .animation(MotionCurves.morphSpring, value: state.phase)
             .animation(MotionCurves.hoverSpring, value: state.isHoveringPill)
-            .onHover { hovering in
-                if state.phase == .standby {
-                    state.isHoveringPill = hovering
-                } else {
-                    state.isHoveringPill = false
-                }
-            }
         }
         .frame(width: panelSize.width, height: panelSize.height)
     }

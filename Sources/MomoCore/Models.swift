@@ -341,6 +341,10 @@ public struct PathFit: Codable, Sendable, Equatable {
     public let keyframes: [PathKeyframe2D]
     public let sampledPoints: [PathKeyframe2D]
     public let rawPoints: [PathKeyframe2D]
+    /// True when a multi-pass closed loop (e.g. repeated circle or figure-8) was averaged into one seamless cycle.
+    public let isLoop: Bool
+    /// Duration of one seamless cycle in milliseconds when `isLoop` is true.
+    public let cycleDurationMs: Double?
     /// Time-aligned XY scores. A legacy take without raw positions has no score.
     public private(set) var rmse: Double?
     public private(set) var rSquared: Double?
@@ -360,7 +364,9 @@ public struct PathFit: Codable, Sendable, Equatable {
         keyframes: [PathKeyframe2D],
         sampledPoints: [PathKeyframe2D],
         rawPoints: [PathKeyframe2D] = [],
-        padAspectRatio: Double? = nil
+        padAspectRatio: Double? = nil,
+        isLoop: Bool = false,
+        cycleDurationMs: Double? = nil
     ) {
         self.padAspectRatio = padAspectRatio
         self.arcLength = arcLength
@@ -377,6 +383,8 @@ public struct PathFit: Codable, Sendable, Equatable {
         self.keyframes = keyframes
         self.sampledPoints = sampledPoints
         self.rawPoints = rawPoints
+        self.isLoop = isLoop
+        self.cycleDurationMs = cycleDurationMs
         measureFidelity()
     }
 
@@ -397,6 +405,8 @@ public struct PathFit: Codable, Sendable, Equatable {
         keyframes = try values.decode([PathKeyframe2D].self, forKey: .keyframes)
         sampledPoints = try values.decode([PathKeyframe2D].self, forKey: .sampledPoints)
         rawPoints = try values.decodeIfPresent([PathKeyframe2D].self, forKey: .rawPoints) ?? []
+        isLoop = try values.decodeIfPresent(Bool.self, forKey: .isLoop) ?? false
+        cycleDurationMs = try values.decodeIfPresent(Double.self, forKey: .cycleDurationMs)
         measureFidelity()
     }
 
@@ -792,6 +802,19 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
                     ["t": decimal($0.t), "s": decimal($0.s), "dsdt": round($0.dsdt * 100) / 100]
                 }
                 payload["pathKeyframes"] = (path.keyframes.isEmpty ? path.sampledPoints : path.keyframes).map(positionKeyframe)
+                if path.isLoop {
+                    payload["loop"] = true
+                    if let cycleMs = path.cycleDurationMs {
+                        payload["cycleDurationMs"] = Int(round(cycleMs))
+                    }
+                }
+                if let rot = Self.circularSweep(for: path, aspect: timing.padAspectRatio ?? 1) {
+                    payload["circularRotation"] = [
+                        "sweepDeg": (rot.sweepDeg * 10).rounded() / 10,
+                        "turns": decimal(abs(rot.sweepDeg) / 360.0),
+                        "direction": rot.sweepDeg >= 0 ? "cw" : "ccw"
+                    ]
+                }
             }
         case .scale, .rotation, .transform:
             if let tf = fits.transform {
@@ -828,6 +851,19 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
                 ] as [String: Any]
             }
         case .easing, .spring, .bounce:
+            if let path = fits.path, let first = path.rawPoints.first, let last = path.rawPoints.last {
+                let aspect = timing.padAspectRatio ?? 1
+                let dx = (last.x - first.x) * aspect
+                let dy = last.y - first.y
+                let dist = hypot(dx, dy)
+                if dist >= 0.05 {
+                    let angleDeg = atan2(dy, dx) * 180.0 / Double.pi
+                    payload["direction"] = [
+                        "angleDeg": (angleDeg * 10).rounded() / 10,
+                        "vector": [decimal(dx / dist), decimal(dy / dist)]
+                    ]
+                }
+            }
             switch selectedModel {
             case .bezier:
                 payload["easing"] = [
@@ -869,6 +905,34 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
             return str
         }
         return promptReference
+    }
+
+    /// Detect when a 2D path is a smooth circular sweep (1+ turns) so agents can apply it
+    /// either as a circular orbit path OR as continuous rotation (e.g. "+420 deg").
+    private static func circularSweep(for path: PathFit, aspect: Double) -> (sweepDeg: Double, meanRadius: Double)? {
+        let pts = path.sampledPoints
+        guard pts.count >= 16 else { return nil }
+        let coords = pts.map { (x: $0.x * aspect, y: $0.y) }
+        let cx = coords.reduce(0.0) { $0 + $1.x } / Double(coords.count)
+        let cy = coords.reduce(0.0) { $0 + $1.y } / Double(coords.count)
+        let radii = coords.map { hypot($0.x - cx, $0.y - cy) }
+        let meanR = radii.reduce(0.0, +) / Double(radii.count)
+        guard meanR >= 0.06 else { return nil }
+        let variance = radii.reduce(0.0) { $0 + pow($1 - meanR, 2) } / Double(radii.count)
+        guard sqrt(variance) / meanR <= 0.24 else { return nil }
+        var sweep = 0.0
+        var prevAngle = atan2(coords[0].y - cy, coords[0].x - cx)
+        for p in coords.dropFirst() {
+            let a = atan2(p.y - cy, p.x - cx)
+            var d = a - prevAngle
+            while d > Double.pi { d -= 2 * Double.pi }
+            while d < -Double.pi { d += 2 * Double.pi }
+            sweep += d
+            prevAngle = a
+        }
+        let sweepDeg = sweep * 180.0 / Double.pi
+        guard abs(sweepDeg) >= 240 else { return nil }
+        return (sweepDeg, meanR)
     }
 
     public init(

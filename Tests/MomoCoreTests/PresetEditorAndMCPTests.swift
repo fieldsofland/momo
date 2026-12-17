@@ -5,6 +5,7 @@ import SwiftUI
 final class PresetEditorAndMCPTests: XCTestCase {
     private var directory: URL!
     private var store: PresetStore!
+    private var recipeStore: RecipeStore!
     private var server: MCPServer!
 
     override func setUpWithError() throws {
@@ -12,9 +13,11 @@ final class PresetEditorAndMCPTests: XCTestCase {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("momo-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         store = PresetStore(fileURL: directory.appendingPathComponent("presets.json"))
+        recipeStore = RecipeStore(fileURL: directory.appendingPathComponent("recipes.json"))
         server = MCPServer(
             takeStore: TakeStore(directory: directory.appendingPathComponent("takes")),
             presetStore: store,
+            recipeStore: recipeStore,
             recordHandler: { _, _ in throw CancellationError() }
         )
     }
@@ -350,7 +353,9 @@ final class PresetEditorAndMCPTests: XCTestCase {
         let tools = try XCTUnwrap(request("tools/list")["tools"] as? [[String: Any]])
         let names = tools.compactMap { $0["name"] as? String }
         XCTAssertEqual(names, [
-            "record_motion", "list_takes", "get_take", "analyze_motion", "list_presets", "add_preset", "delete_preset"
+            "record_motion", "list_takes", "get_take", "analyze_motion",
+            "list_presets", "add_preset", "delete_preset",
+            "list_recipes", "add_recipe", "delete_recipe"
         ])
         let add = try XCTUnwrap(tools.first { $0["name"] as? String == "add_preset" })
         let schema = try XCTUnwrap(add["inputSchema"] as? [String: Any])
@@ -457,5 +462,35 @@ final class PresetEditorAndMCPTests: XCTestCase {
         XCTAssertTrue(try call("delete_preset", ["name": "Sheet Out"]).isError)
         XCTAssertTrue(try call("delete_preset", ["name": "In Instant"]).isError)
         XCTAssertTrue(try call("delete_preset").isError)
+    }
+
+    func testRecipeStoreAndMCPEndToEnd() throws {
+        let initial = try XCTUnwrap(callJSON("list_recipes") as? [[String: Any]])
+        XCTAssertEqual(initial.count, RecipeStore.defaultStarterRecipes.count)
+        XCTAssertTrue(initial.contains { ($0["name"] as? String) == "Row Stagger" })
+
+        let added = try XCTUnwrap(callJSON("add_recipe", [
+            "name": "Hero Text Lift",
+            "kind": "textReveal",
+            "direction": "up",
+            "curveName": "In Smooth",
+            "durationMs": 420,
+            "staggerMs": 60,
+            "offsetPx": 20,
+            "blurPx": 4,
+            "clippedMask": true
+        ]) as? [String: Any])
+        XCTAssertEqual(added["action"] as? String, "created")
+        let recipe = try XCTUnwrap(added["recipe"] as? [String: Any])
+        XCTAssertEqual(recipe["curveName"] as? String, "In Smooth")
+        XCTAssertEqual(recipe["staggerMs"] as? Double, 60)
+        XCTAssertEqual(recipe["clippedMask"] as? Bool, true)
+        let snippets = try XCTUnwrap(added["snippets"] as? [String: String])
+        XCTAssertTrue((snippets["css"] ?? "").contains("animation-delay"))
+        XCTAssertTrue((snippets["swiftUI"] ?? "").contains(".delay"))
+
+        let deleted = try XCTUnwrap(callJSON("delete_recipe", ["name": "hero text lift"]) as? [String: Any])
+        XCTAssertEqual((deleted["deleted"] as? [String: Any])?["name"] as? String, "Hero Text Lift")
+        XCTAssertTrue(try call("delete_recipe", ["name": "Hero Text Lift"]).isError)
     }
 }

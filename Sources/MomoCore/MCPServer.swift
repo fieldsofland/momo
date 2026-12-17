@@ -8,14 +8,17 @@ public final class MCPServer: @unchecked Sendable {
     private let recordHandler: RecordMotionHandler
     private let takeStore: TakeStore
     private let presetStore: PresetStore
+    private let recipeStore: RecipeStore
 
     public init(
         takeStore: TakeStore = TakeStore(),
         presetStore: PresetStore = PresetStore(),
+        recipeStore: RecipeStore = RecipeStore(),
         recordHandler: @escaping RecordMotionHandler
     ) {
         self.takeStore = takeStore
         self.presetStore = presetStore
+        self.recipeStore = recipeStore
         self.recordHandler = recordHandler
     }
 
@@ -171,7 +174,16 @@ public final class MCPServer: @unchecked Sendable {
             guard timeScale > 0, timeScale <= MotionAnalyzer.maximumTimeScale else {
                 return toolResult(id: id, text: "timeScale must be a positive number no greater than \(Int(MotionAnalyzer.maximumTimeScale))", isError: true)
             }
-            guard let analysis = MotionAnalyzer.analyze(frames: frames, preferredContext: ctx, timeScale: timeScale) else {
+            let aspectArg = args["padAspectRatio"] as? Double
+            let analyzedFrames: [TrackpadFrame]
+            if let aspectArg, aspectArg > 0 {
+                analyzedFrames = frames.map {
+                    TrackpadFrame(tMs: $0.tMs, touches: $0.touches, padAspectRatio: $0.padAspectRatio ?? aspectArg)
+                }
+            } else {
+                analyzedFrames = frames
+            }
+            guard let analysis = MotionAnalyzer.analyze(frames: analyzedFrames, preferredContext: ctx, timeScale: timeScale) else {
                 return toolResult(id: id, text: "Not enough touch samples to analyze motion", isError: true)
             }
             let encoder = JSONEncoder()
@@ -226,6 +238,48 @@ public final class MCPServer: @unchecked Sendable {
                 return toolResult(id: id, text: "Could not delete preset: \(error.localizedDescription)", isError: true)
             }
 
+        case "list_recipes":
+            do {
+                let recipes = try recipeStore.readRecipes()
+                return toolResult(id: id, text: prettyJSON(recipes.map { recipePayload($0) }), isError: false)
+            } catch {
+                return toolResult(id: id, text: error.localizedDescription, isError: true)
+            }
+
+        case "add_recipe":
+            do {
+                let recipe = try parseRecipeArguments(args)
+                let saved = try recipeStore.upsert(recipe)
+                let payload: [String: Any] = [
+                    "action": saved.created ? "created" : "updated",
+                    "recipe": recipePayload(saved.recipe),
+                    "promptReference": saved.recipe.promptReference,
+                    "snippets": [
+                        "css": saved.recipe.cssSnippet(),
+                        "framerMotion": saved.recipe.framerMotionSnippet(),
+                        "swiftUI": saved.recipe.swiftUISnippet(),
+                        "reanimated": saved.recipe.reanimatedSnippet()
+                    ]
+                ]
+                return toolResult(id: id, text: prettyJSON(payload), isError: false)
+            } catch {
+                return toolResult(id: id, text: "Could not save recipe: \(error.localizedDescription)", isError: true)
+            }
+
+        case "delete_recipe":
+            let key = [args["id"], args["name"]]
+                .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            guard let key else {
+                return toolResult(id: id, text: "Missing required argument: id or name", isError: true)
+            }
+            do {
+                let removed = try recipeStore.delete(idOrName: key)
+                return toolResult(id: id, text: prettyJSON(["deleted": recipePayload(removed)]), isError: false)
+            } catch {
+                return toolResult(id: id, text: "Could not delete recipe: \(error.localizedDescription)", isError: true)
+            }
+
         default:
             return toolResult(id: id, text: "Unknown tool: \(name)", isError: true)
         }
@@ -264,6 +318,104 @@ public final class MCPServer: @unchecked Sendable {
         if let source = preset.source { payload["source"] = source }
         if let notes = preset.notes { payload["notes"] = notes }
         return payload
+    }
+
+    private func recipePayload(_ recipe: MotionRecipe) -> [String: Any] {
+        var payload: [String: Any] = [
+            "id": recipe.id,
+            "name": recipe.name,
+            "kind": recipe.kind.rawValue,
+            "direction": recipe.direction.rawValue,
+            "curveName": recipe.curveName,
+            "durationMs": decimal(recipe.durationMs, places: 0),
+            "offsetPx": decimal(recipe.offsetPx, places: 1),
+            "fromOpacity": decimal(recipe.fromOpacity, places: 2),
+            "toOpacity": decimal(recipe.toOpacity, places: 2),
+            "fromScale": decimal(recipe.fromScale, places: 2),
+            "toScale": decimal(recipe.toScale, places: 2),
+            "clippedMask": recipe.clippedMask,
+            "itemCount": recipe.itemCount,
+            "promptReference": recipe.promptReference
+        ]
+        if let stagger = recipe.staggerMs { payload["staggerMs"] = decimal(stagger, places: 0) }
+        if let blur = recipe.blurPx { payload["blurPx"] = decimal(blur, places: 1) }
+        if let b = recipe.bezier {
+            payload["bezier"] = [b.x1, b.y1, b.x2, b.y2].map { decimal($0) }
+            payload["css"] = b.css
+        }
+        if let notes = recipe.notes { payload["notes"] = notes }
+        if let source = recipe.source { payload["source"] = source }
+        return payload
+    }
+
+    private func parseRecipeArguments(_ args: [String: Any]) throws -> MotionRecipe {
+        let name = (args["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw RecipeStoreError.emptyName }
+        let id = (args["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let kindStr = (args["kind"] as? String ?? "entrance").trimmingCharacters(in: .whitespacesAndNewlines)
+        let kind = MotionRecipeKind(rawValue: kindStr)
+            ?? MotionRecipeKind.allCases.first { $0.rawValue.lowercased() == kindStr.lowercased() }
+            ?? .entrance
+        let dirStr = (args["direction"] as? String ?? (kind == .pop ? "none" : (kind == .exit ? "down" : "up"))).lowercased()
+        let direction = MotionRecipeDirection(rawValue: dirStr) ?? .up
+
+        func num(_ key: String) -> Double? {
+            if let d = args[key] as? Double { return d }
+            if let i = args[key] as? Int { return Double(i) }
+            return nil
+        }
+
+        // Resolve curve either by referencing an existing preset name or explicit cubic-bezier
+        let requestedCurveName = (args["curveName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var resolvedCurveName = requestedCurveName?.isEmpty == false ? requestedCurveName! : "Dease 2"
+        var bezier: BezierFit? = nil
+        var spring: SpringFit? = nil
+
+        if let arr = args["bezier"] as? [Any], arr.count == 4 {
+            let nums = arr.compactMap { ($0 as? Double) ?? ($0 as? Int).map(Double.init) }
+            if nums.count == 4 {
+                bezier = BezierFit(x1: nums[0], y1: nums[1], x2: nums[2], y2: nums[3], rmse: 0, rSquared: 1.0)
+            }
+        } else if let cssStr = args["cubicBezier"] as? String,
+                  let parsed = BezierControlPoints.parse(cssStr) {
+            bezier = BezierFit(x1: parsed.x1, y1: parsed.y1, x2: parsed.x2, y2: parsed.y2, rmse: 0, rSquared: 1.0)
+        } else if let requestedCurveName, !requestedCurveName.isEmpty,
+                  let match = presetStore.allPresets().first(where: { PresetStore.key($0.name) == PresetStore.key(requestedCurveName) }) {
+            resolvedCurveName = match.name
+            bezier = match.bezier
+            spring = match.spring
+        }
+
+        if bezier == nil && spring == nil {
+            bezier = BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0)
+        }
+
+        let defaultDuration: Double = kind == .exit ? 180 : (kind == .stagger ? 360 : 320)
+        let defaultStagger: Double? = (kind == .stagger) ? 100 : (kind == .textReveal ? 50 : nil)
+        let defaultItems = kind == .stagger ? 4 : (kind == .textReveal ? 3 : 1)
+        let defaultOffset: Double = kind == .pop ? 0 : (kind == .stagger ? 24 : 18)
+
+        return MotionRecipe(
+            id: id,
+            name: name,
+            kind: kind,
+            direction: direction,
+            curveName: resolvedCurveName,
+            bezier: bezier,
+            spring: spring,
+            durationMs: num("durationMs") ?? defaultDuration,
+            staggerMs: num("staggerMs") ?? defaultStagger,
+            itemCount: (args["itemCount"] as? Int) ?? defaultItems,
+            offsetPx: num("offsetPx") ?? defaultOffset,
+            fromOpacity: num("fromOpacity") ?? (kind == .exit ? 1 : 0),
+            toOpacity: num("toOpacity") ?? (kind == .exit ? 0 : 1),
+            fromScale: num("fromScale") ?? (kind == .pop ? 0.94 : 1),
+            toScale: num("toScale") ?? (kind == .exit ? 0.98 : 1),
+            blurPx: num("blurPx"),
+            clippedMask: (args["clippedMask"] as? Bool) ?? (kind == .textReveal || kind == .sheet),
+            notes: args["notes"] as? String,
+            source: args["source"] as? String
+        )
     }
 
     /// Rounded decimal that serializes as `0.36` rather than `0.35999999999999999`.
@@ -431,6 +583,54 @@ public final class MCPServer: @unchecked Sendable {
                     "properties": [
                         "id": ["type": "string", "description": "Preset id from list_presets. Takes precedence over name."],
                         "name": ["type": "string", "description": "Preset name."]
+                    ]
+                ]
+            ],
+            [
+                "name": "list_recipes",
+                "description": "List saved motion recipes (staggers, text reveals, entrances, exits, sheets, pops) shown on the Motions page in Momo.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [String: Any]()
+                ]
+            ],
+            [
+                "name": "add_recipe",
+                "description": "Add or update a reusable motion recipe (stagger, textReveal, entrance, exit, sheet, pop) in Momo. References a saved curve name or explicit cubic-bezier and appears live on the Motions page immediately.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "name": ["type": "string", "description": "Motion recipe name in Title Case, e.g. \"Row Stagger\"."],
+                        "id": ["type": "string", "description": "Optional id to update an existing recipe."],
+                        "kind": ["type": "string", "enum": ["stagger", "textReveal", "entrance", "exit", "sheet", "pop"]],
+                        "direction": ["type": "string", "enum": ["up", "down", "left", "right", "none"]],
+                        "curveName": ["type": "string", "description": "Saved curve preset name (e.g. \"Dease 2\", \"Fast Slow Fast\")."],
+                        "cubicBezier": ["type": "string", "description": "Optional explicit cubic-bezier(...) override."],
+                        "bezier": ["type": "array", "items": ["type": "number"], "minItems": 4, "maxItems": 4],
+                        "durationMs": ["type": "number"],
+                        "staggerMs": ["type": "number"],
+                        "itemCount": ["type": "integer"],
+                        "offsetPx": ["type": "number"],
+                        "fromOpacity": ["type": "number"],
+                        "toOpacity": ["type": "number"],
+                        "fromScale": ["type": "number"],
+                        "toScale": ["type": "number"],
+                        "blurPx": ["type": "number"],
+                        "clippedMask": ["type": "boolean"],
+                        "notes": ["type": "string"],
+                        "source": ["type": "string"]
+                    ],
+                    "required": ["name"]
+                ]
+            ],
+            [
+                "name": "delete_recipe",
+                "description": "Delete a saved motion recipe by id or case-insensitive name.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "id": ["type": "string"],
+                        "name": ["type": "string"]
                     ]
                 ]
             ]

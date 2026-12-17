@@ -793,13 +793,64 @@ final class MotionAnalysisTests: XCTestCase {
             assertBounceOnlyWithACredibleFit(result)
         }
         XCTAssertFalse(MotionAnalyzer.isDrawnBounce(RecordedTrace.wave.frames.flatMap(\.touches)))
-        XCTAssertEqual(try XCTUnwrap(MotionAnalyzer.analyze(frames: RecordedTrace.wave.frames)).detectedKind, .path)
+        XCTAssertEqual(try XCTUnwrap(MotionAnalyzer.analyze(frames: RecordedTrace.wave.frames)).detectedKind, .spring)
 
         // mo_ykg9w5 was saved as 856 ms, and about half of that is rest
         let swipe = try XCTUnwrap(MotionAnalyzer.analyze(frames: RecordedTrace.swipeWithIdleTail.frames))
         XCTAssertEqual(swipe.detectedKind, .easing)
         XCTAssertLessThan(swipe.timing.durationMs, 520)
         XCTAssertGreaterThan(swipe.timing.durationMs, 380)
+    }
+
+    func testAngledSwipeExportsApproachDirectionVector() throws {
+        // 45-degree diagonal crash-in swipe
+        let frames = stroke(durationMs: 360) { tMs in
+            let p = 1.0 - pow(1.0 - tMs / 360.0, 3.0)
+            return (0.20 + 0.50 * p, 0.20 + 0.50 * p)
+        }
+        let analysis = try XCTUnwrap(MotionAnalyzer.analyze(frames: frames))
+        XCTAssertEqual(analysis.detectedKind, .easing)
+        let jsonData = Data(analysis.compactAgentJSON.utf8)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+        let dir = try XCTUnwrap(obj["direction"] as? [String: Any])
+        let angle = try XCTUnwrap(dir["angleDeg"] as? Double)
+        XCTAssertEqual(angle, 45.0, accuracy: 4.0)
+    }
+
+    func testMultiPassFigure8AveragesIntoOneSeamlessRoundLoop() throws {
+        // Two passes of a figure-8 lemniscate with mild hand drift between passes
+        let frames = stroke(durationMs: 2400) { tMs in
+            let u = tMs / 2400.0
+            let phi = u * 2.3 * 2.0 * .pi
+            let wobble = 0.012 * sin(u * 5.0)
+            let x = 0.50 + 0.30 * sin(phi) + wobble
+            let y = 0.50 + 0.22 * sin(2.0 * phi) - wobble
+            return (x, y)
+        }
+        let analysis = try XCTUnwrap(MotionAnalyzer.analyze(frames: frames))
+        XCTAssertEqual(analysis.detectedKind, .path)
+        let path = try XCTUnwrap(analysis.fits.path)
+        XCTAssertTrue(path.isLoop, "Multi-pass figure-8 should collapse into a seamless loop")
+        XCTAssertEqual(path.cubicSegments.count, 8)
+        let cycleMs = try XCTUnwrap(path.cycleDurationMs)
+        XCTAssertEqual(cycleMs, 2400.0 / 2.3, accuracy: 140.0)
+    }
+
+    func testCircleMotionExportsCircularRotationMetadata() throws {
+        // 1.25 clockwise turns around center
+        let frames = stroke(durationMs: 900) { tMs in
+            let u = tMs / 900.0
+            let angle = u * 1.25 * 2.0 * .pi
+            return (0.50 + 0.26 * cos(angle), 0.50 + 0.26 * sin(angle))
+        }
+        let analysis = try XCTUnwrap(MotionAnalyzer.analyze(frames: frames))
+        XCTAssertEqual(analysis.detectedKind, .path)
+        let jsonData = Data(analysis.compactAgentJSON.utf8)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+        let rot = try XCTUnwrap(obj["circularRotation"] as? [String: Any])
+        let turns = try XCTUnwrap(rot["turns"] as? Double)
+        XCTAssertEqual(turns, 1.25, accuracy: 0.15)
+        XCTAssertEqual(rot["direction"] as? String, "cw")
     }
 
     // MARK: - Dataset Harness

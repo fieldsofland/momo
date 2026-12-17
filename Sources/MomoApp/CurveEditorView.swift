@@ -726,7 +726,7 @@ private struct MotionSpecimen: NSViewRepresentable {
 
 // MARK: - Editor Hardware Primitives
 
-private struct RecessedWell: View {
+struct RecessedWell: View {
     let finish: MacBookFinish
     var cornerRadius: CGFloat = 7
     var highlight: Color? = nil
@@ -755,7 +755,7 @@ private struct RecessedWell: View {
     }
 }
 
-private struct KeycapFace: View {
+struct KeycapFace: View {
     let finish: MacBookFinish
     let cornerRadius: CGFloat
 
@@ -782,8 +782,8 @@ private struct KeycapFace: View {
 
 // MARK: - Figma-Style Scrubbable Icon Badges
 
-private enum ScrubIconKind {
-    case x1, y1, x2, y2, duration, stiffness, damping, mass, velocity
+enum ScrubIconKind {
+    case x1, y1, x2, y2, duration, stiffness, damping, mass, velocity, stagger, offset, blur
 }
 
 /// Crisp vector glyph inside the left side of each numeric pill with a generous hitbox and real AppKit
@@ -828,7 +828,7 @@ private struct ScrubIconBadge: View {
     private var badgeWidth: CGFloat {
         switch kind {
         case .x1, .y1, .x2, .y2: return 22
-        case .duration, .stiffness, .damping, .mass, .velocity: return 24
+        case .duration, .stiffness, .damping, .mass, .velocity, .stagger, .offset, .blur: return 24
         }
     }
 
@@ -911,6 +911,34 @@ private struct ScrubIconBadge: View {
                 p.addLine(to: CGPoint(x: 10.5, y: 6.5))
                 p.addLine(to: CGPoint(x: 7.5, y: 9.5))
                 ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 13, height: 13)
+        case .stagger:
+            // Staggered horizontal bars
+            Canvas { ctx, _ in
+                var p = Path()
+                p.move(to: CGPoint(x: 2.0, y: 3.5)); p.addLine(to: CGPoint(x: 8.5, y: 3.5))
+                p.move(to: CGPoint(x: 3.8, y: 6.5)); p.addLine(to: CGPoint(x: 10.3, y: 6.5))
+                p.move(to: CGPoint(x: 5.5, y: 9.5)); p.addLine(to: CGPoint(x: 11.5, y: 9.5))
+                ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+            }
+            .frame(width: 13, height: 13)
+        case .offset:
+            // Vertical travel arrow
+            Canvas { ctx, _ in
+                var p = Path()
+                p.move(to: CGPoint(x: 6.5, y: 10.8)); p.addLine(to: CGPoint(x: 6.5, y: 2.4))
+                p.move(to: CGPoint(x: 3.8, y: 5.0)); p.addLine(to: CGPoint(x: 6.5, y: 2.4)); p.addLine(to: CGPoint(x: 9.2, y: 5.0))
+                ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 13, height: 13)
+        case .blur:
+            // Concentric soft focus rings
+            Canvas { ctx, _ in
+                ctx.stroke(Path(ellipseIn: CGRect(x: 2.2, y: 2.2, width: 8.6, height: 8.6)),
+                           with: .foreground, style: StrokeStyle(lineWidth: 0.9, dash: [1.5, 1.5]))
+                ctx.stroke(Path(ellipseIn: CGRect(x: 4.5, y: 4.5, width: 4.0, height: 4.0)),
+                           with: .foreground, style: StrokeStyle(lineWidth: 1.2))
             }
             .frame(width: 13, height: 13)
         }
@@ -1048,7 +1076,7 @@ private struct ScrubHitView: NSViewRepresentable {
 
 /// Tabular numeric field with Figma-style scrubbable left icon badge. Values apply live while scrubbing
 /// or typing once in range, arrow keys nudge, and pasting a cubic-bezier anywhere fills the whole curve.
-private struct NumericField: View {
+struct NumericField: View {
     let label: String
     var icon: ScrubIconKind? = nil
     let value: Double

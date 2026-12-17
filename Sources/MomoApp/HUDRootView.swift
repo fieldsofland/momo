@@ -8,6 +8,7 @@ public struct HUDRootView: View {
     @ObservedObject var state: MomoState
     public let panelSize: CGSize
     public let shadowInset: CGFloat
+    @Namespace private var menuPageNamespace
 
     public init(state: MomoState, panelSize: CGSize, shadowInset: CGFloat) {
         self.state = state
@@ -42,6 +43,10 @@ public struct HUDRootView: View {
                         CurveEditorView(state: state, model: state.editor)
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: state.anchor.scaleAnchor)))
 
+                    case .recipeEditor:
+                        MotionRecipeEditorView(state: state, model: state.recipeEditor)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: state.anchor.scaleAnchor)))
+
                     case .settings:
                         SettingsView(state: state)
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: state.anchor.scaleAnchor)))
@@ -63,6 +68,7 @@ public struct HUDRootView: View {
             )
             .padding(shadowInset)
             .animation(MotionCurves.morphSpring, value: state.phase)
+            .animation(MotionCurves.morphSpring, value: state.menuPage)
             .animation(MotionCurves.hoverSpring, value: state.isHoveringPill)
             .onHover { hovering in
                 if state.phase == .standby {
@@ -234,43 +240,71 @@ public struct HUDRootView: View {
         }
     }
 
-    // MARK: - 3. Unified Divider-Free Presets Drawer (Same Etched Glass Hardware Assembly)
+    // MARK: - 3. Unified Divider-Free Paged Drawer (Curves <-> Motions via Two-Finger Swipe)
 
     private func presetsMenuContent(finish: MacBookFinish) -> some View {
         VStack(spacing: 0) {
-            // Header inside chassis rim (42 pt)
-            HStack(spacing: 6) {
-                Text("Curves")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(finish.primaryInk)
+            // Header inside chassis rim: recessed Curves / Motions segmented control + actions
+            HStack(spacing: 5) {
+                HStack(spacing: 0) {
+                    ForEach(MenuPage.allCases, id: \.self) { page in
+                        let selected = state.menuPage == page
+                        Button {
+                            withAnimation(MotionCurves.morphSpring) {
+                                state.setMenuPage(page)
+                            }
+                        } label: {
+                            Text(page.rawValue)
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? finish.primaryInk : finish.secondaryInk)
+                                .padding(.horizontal, 8)
+                                .frame(height: 20)
+                                .background {
+                                    if selected {
+                                        KeycapFace(finish: finish, cornerRadius: 5.5)
+                                            .matchedGeometryEffect(id: "menuPageTab", in: menuPageNamespace)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(2)
+                .background(RecessedWell(finish: finish))
+                .frame(height: 26)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Button {
                     state.armForNewTake(requireCleanRelease: true)
                 } label: {
-                    HStack(spacing: 4.5) {
-                        HugeIcon(.draw, size: 11, lineWidth: 1.75)
-                        Text("Draw")
-                    }
+                    HugeIcon(.draw, size: 11, lineWidth: 1.75)
                 }
-                .buttonStyle(MotionKeycapStyle(finish: finish, prominent: true))
+                .buttonStyle(MotionKeycapStyle(finish: finish, prominent: true, compact: true))
+                .help("Draw Motion")
+                .accessibilityLabel("Draw Motion")
 
                 Button(action: state.openSettings) {
-                    HugeIcon(.settings, size: 14, lineWidth: 1.25)
+                    HugeIcon(.settings, size: 13.5, lineWidth: 1.25)
                 }
                 .buttonStyle(MotionKeycapStyle(finish: finish, compact: true))
                 .help("Settings")
                 .accessibilityLabel("Settings")
 
                 Button {
-                    state.openEditor()
+                    if state.menuPage == .motions {
+                        state.openRecipeEditor()
+                    } else {
+                        state.openEditor()
+                    }
                 } label: {
                     HugeIcon(.plus, size: 10.5, lineWidth: 2.0)
                 }
                 .buttonStyle(MotionKeycapStyle(finish: finish, compact: true))
-                .help("New Easing or Spring")
-                .accessibilityLabel("New Easing or Spring")
+                .help(state.menuPage == .motions ? "New Motion Recipe" : "New Easing or Spring")
+                .accessibilityLabel(state.menuPage == .motions ? "New Motion Recipe" : "New Easing or Spring")
 
                 Button {
                     state.enterStandby()
@@ -279,48 +313,238 @@ public struct HUDRootView: View {
                 }
                 .buttonStyle(MotionKeycapStyle(finish: finish, compact: true))
             }
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 12)
             .padding(.top, 9)
             .padding(.bottom, 7)
 
-            // Recessed etched-glass tray identical to the trackpad surface — ZERO Divider() lines!
+            // Recessed etched-glass tray identical to the trackpad surface — slides smoothly between Curves & Motions
             ZStack {
                 EtchedGlassSurface(finish: finish, cornerRadius: 12)
 
-                ScrollViewReader { proxy in
+                if state.menuPage == .curves {
+                    curvesPageTray(finish: finish)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .leading).combined(with: .opacity),
+                            removal: .move(edge: .leading).combined(with: .opacity)
+                        ))
+                } else {
+                    motionsPageTray(finish: finish)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .trailing).combined(with: .opacity),
+                            removal: .move(edge: .trailing).combined(with: .opacity)
+                        ))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 7)
+
+            // Machined hardware footer: 5 anodized finish samples + subtle 2-dot page indicator
+            HStack(spacing: 8) {
+                FinishSwatches(state: state, compact: true)
+
+                Spacer()
+
+                // Two-finger swipe / click page indicator dots
+                HStack(spacing: 5) {
+                    ForEach(MenuPage.allCases, id: \.self) { page in
+                        let active = state.menuPage == page
+                        Button {
+                            withAnimation(MotionCurves.morphSpring) {
+                                state.setMenuPage(page)
+                            }
+                        } label: {
+                            Capsule()
+                                .fill(active ? finish.primaryInk.opacity(0.82) : finish.secondaryInk.opacity(0.32))
+                                .frame(width: active ? 11 : 4.5, height: 4.5)
+                        }
+                        .buttonStyle(.plain)
+                        .help(page.rawValue)
+                    }
+                }
+                .animation(MotionCurves.hoverSpring, value: state.menuPage)
+
+                if !state.isAccessibilityGranted {
+                    Button("Grant") {
+                        HotkeyAndGestureGuard.openAccessibilitySettings()
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .help("Grant Accessibility Access")
+                    .accessibilityLabel("Grant Accessibility Access")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(finish.accentColor)
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
+        }
+    }
+
+    private func curvesPageTray(finish: MacBookFinish) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 1) {
+                    ForEach(state.presets) { preset in
+                        let isCopied = state.copiedPresetId == preset.id
+                        let isHovered = isCopied || state.hoveredPresetId == preset.id
+                        let showsEdit = isHovered && !isCopied && !preset.isBuiltIn
+                        Button {
+                            state.pickAndPastePreset(preset)
+                        } label: {
+                            HStack(spacing: 10) {
+                                miniCurveGlyph(preset: preset, finish: finish, highlighted: isHovered)
+                                    .frame(width: 24, height: 14)
+
+                                Text(preset.name)
+                                    .lineLimit(1)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(finish.primaryInk)
+
+                                Spacer()
+
+                                if isCopied {
+                                    CopyFeedbackBadge(label: state.copyFeedbackLabel, progress: state.copyFeedbackProgress, finish: finish)
+                                } else if let durationMs = preset.durationMs {
+                                    HStack(spacing: 1.5) {
+                                        Text("\(Int(round(durationMs)))")
+                                            .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+                                        Text("ms")
+                                            .font(.system(size: 10, weight: .regular))
+                                            .opacity(0.75)
+                                    }
+                                    .foregroundStyle(finish.secondaryInk)
+                                    .padding(.trailing, showsEdit ? 23 : 0)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .frame(height: 30)
+                            .animation(MotionCurves.contentReveal, value: isCopied)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(isHovered ? finish.rowHoverFill : Color.clear)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(
+                                                isHovered ? finish.specularTopHighlight.opacity(0.28) : Color.clear,
+                                                lineWidth: 0.5
+                                            )
+                                    )
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .overlay(alignment: .trailing) {
+                            if showsEdit {
+                                Button {
+                                    state.openEditor(preset)
+                                } label: {
+                                    HugeIcon(.draw, size: 11.5, lineWidth: 1.65)
+                                        .foregroundStyle(finish.primaryInk.opacity(0.86))
+                                        .frame(width: 26, height: 28)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(TactilePressStyle())
+                                .help("Edit Curve")
+                                .accessibilityLabel("Edit \(preset.name)")
+                                .padding(.trailing, 3)
+                                .transition(.opacity)
+                            }
+                        }
+                        .animation(MotionCurves.hoverSpring, value: showsEdit)
+                        .onHover { inside in
+                            state.hoveredPresetId = inside ? preset.id : (state.hoveredPresetId == preset.id ? nil : state.hoveredPresetId)
+                        }
+                        .contextMenu {
+                            if !preset.isBuiltIn {
+                                Button("Edit Curve") {
+                                    state.openEditor(preset)
+                                }
+                                Button("Remove Curve", role: .destructive) {
+                                    state.deleteUserPreset(preset)
+                                }
+                            }
+                        }
+                    }
+
+                    if let last = state.lastTake, !last.isPreset {
+                        Button {
+                            state.saveLastTakeAsPreset()
+                        } label: {
+                            HStack(spacing: 8) {
+                                HugeIcon(.plus, size: 11, lineWidth: 1.8)
+                                    .foregroundStyle(finish.accentColor)
+                                    .frame(width: 24)
+                                Text("Save Last (\(state.primaryLabel(for: last.analysis)))")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(finish.accentColor)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 9)
+                            .frame(height: 30)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(TactilePressStyle())
+                    }
+                }
+                .padding(5)
+            }
+            .onAppear {
+                if let saved = state.activePresetId { proxy.scrollTo(saved) }
+            }
+        }
+    }
+
+    private func motionsPageTray(finish: MacBookFinish) -> some View {
+        let previewRecipe = state.recipes.first(where: { $0.id == state.hoveredRecipeId })
+            ?? state.recipes.first(where: { $0.id == state.activeRecipeId })
+            ?? state.recipes.first
+        let isHoveringAny = state.hoveredRecipeId != nil
+
+        return VStack(spacing: 0) {
+            // Live programmatic hover preview stage (zero video, real 60fps curve evaluation)
+            if let previewRecipe {
+                MotionRecipePreviewStage(
+                    recipe: previewRecipe,
+                    finish: finish,
+                    isAnimating: isHoveringAny,
+                    forcedPhase: state.forcedRecipePreviewPhase,
+                    showCaption: true
+                )
+                .frame(height: 76)
+                .padding(.horizontal, 6)
+                .padding(.top, 6)
+                .padding(.bottom, 3)
+            }
+
+            ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 1) {
-                        ForEach(state.presets) { preset in
-                            let isCopied = state.copiedPresetId == preset.id
-                            let isHovered = isCopied || state.hoveredPresetId == preset.id
-                            let showsEdit = isHovered && !isCopied && !preset.isBuiltIn
+                        ForEach(state.recipes) { recipe in
+                            let isCopied = state.copiedRecipeId == recipe.id
+                            let isHovered = isCopied || state.hoveredRecipeId == recipe.id
+                            let showsEdit = isHovered && !isCopied
                             Button {
-                                state.pickAndPastePreset(preset)
+                                state.pickAndPasteRecipe(recipe)
                             } label: {
                                 HStack(spacing: 10) {
-                                    miniCurveGlyph(preset: preset, finish: finish, highlighted: isHovered)
+                                    MotionRecipeGlyph(kind: recipe.kind, finish: finish, highlighted: isHovered)
                                         .frame(width: 24, height: 14)
 
-                                    Text(preset.name)
+                                    Text(recipe.name)
                                         .lineLimit(1)
                                         .font(.system(size: 11.5, weight: .medium))
-                                        .lineLimit(1)
                                         .foregroundStyle(finish.primaryInk)
 
                                     Spacer()
 
                                     if isCopied {
                                         CopyFeedbackBadge(label: state.copyFeedbackLabel, progress: state.copyFeedbackProgress, finish: finish)
-                                    } else if let durationMs = preset.durationMs {
-                                        HStack(spacing: 1.5) {
-                                            Text("\(Int(round(durationMs)))")
-                                                .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                                            Text("ms")
-                                                .font(.system(size: 10, weight: .regular))
-                                                .opacity(0.75)
-                                        }
-                                        .foregroundStyle(finish.secondaryInk)
-                                        .padding(.trailing, showsEdit ? 23 : 0)
+                                    } else if !showsEdit {
+                                        Text(recipe.timingBadge)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .font(.system(size: 10, weight: .regular).monospacedDigit())
+                                            .foregroundStyle(finish.secondaryInk)
+                                            .transition(.opacity)
                                     }
                                 }
                                 .padding(.horizontal, 9)
@@ -343,7 +567,7 @@ public struct HUDRootView: View {
                             .overlay(alignment: .trailing) {
                                 if showsEdit {
                                     Button {
-                                        state.openEditor(preset)
+                                        state.openRecipeEditor(recipe)
                                     } label: {
                                         HugeIcon(.draw, size: 11.5, lineWidth: 1.65)
                                             .foregroundStyle(finish.primaryInk.opacity(0.86))
@@ -351,77 +575,33 @@ public struct HUDRootView: View {
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(TactilePressStyle())
-                                    .help("Edit Curve")
-                                    .accessibilityLabel("Edit \(preset.name)")
+                                    .help("Edit Motion")
+                                    .accessibilityLabel("Edit \(recipe.name)")
                                     .padding(.trailing, 3)
                                     .transition(.opacity)
                                 }
                             }
                             .animation(MotionCurves.hoverSpring, value: showsEdit)
                             .onHover { inside in
-                                state.hoveredPresetId = inside ? preset.id : (state.hoveredPresetId == preset.id ? nil : state.hoveredPresetId)
+                                state.hoveredRecipeId = inside ? recipe.id : (state.hoveredRecipeId == recipe.id ? nil : state.hoveredRecipeId)
                             }
                             .contextMenu {
-                                if !preset.isBuiltIn {
-                                    Button("Edit Curve") {
-                                        state.openEditor(preset)
-                                    }
-                                    Button("Remove Curve", role: .destructive) {
-                                        state.deleteUserPreset(preset)
-                                    }
+                                Button("Edit Motion") {
+                                    state.openRecipeEditor(recipe)
+                                }
+                                Button("Remove Motion", role: .destructive) {
+                                    state.deleteRecipe(recipe)
                                 }
                             }
-                        }
-
-                        if let last = state.lastTake, !last.isPreset {
-                            Button {
-                                state.saveLastTakeAsPreset()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    HugeIcon(.plus, size: 11, lineWidth: 1.8)
-                                        .foregroundStyle(finish.accentColor)
-                                        .frame(width: 24)
-                                    Text("Save Last (\(state.primaryLabel(for: last.analysis)))")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(finish.accentColor)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 9)
-                                .frame(height: 30)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(TactilePressStyle())
                         }
                     }
-                    .padding(5)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 4)
                 }
                 .onAppear {
-                    // Returning from the editor: bring the saved preset into view
-                    if let saved = state.activePresetId { proxy.scrollTo(saved) }
-                }
+                    if let saved = state.activeRecipeId { proxy.scrollTo(saved) }
                 }
             }
-            .padding(.horizontal, 7)
-
-            // Machined hardware footer: 5 anodized finish samples (concentric ring on selected)
-            HStack(spacing: 8) {
-                FinishSwatches(state: state, compact: true)
-
-                Spacer()
-
-                if !state.isAccessibilityGranted {
-                    Button("Grant") {
-                        HotkeyAndGestureGuard.openAccessibilitySettings()
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .help("Grant Accessibility Access")
-                    .accessibilityLabel("Grant Accessibility Access")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(finish.accentColor)
-                }
-            }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 9)
         }
     }
 

@@ -16,6 +16,8 @@ final class FloatingHUDPanel: NSPanel {
 final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
     var visibleRectProvider: (() -> CGRect)?
     var canStartWindowDrag: (() -> Bool)?
+    var canHandleHorizontalSwipe: (() -> Bool)?
+    var onHorizontalSwipe: ((Int) -> Void)?
     var onDragMoved: ((CGPoint) -> Void)?
     var onDragEnded: ((CGPoint) -> Void)?
 
@@ -25,6 +27,9 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
     private var lastMouseScreen: CGPoint = .zero
     private var lastMouseTime: TimeInterval = 0
     private var dragVelocity: CGPoint = .zero
+    private var swipeAccumX: CGFloat = 0
+    private var swipeAccumY: CGFloat = 0
+    private var swipeTriggeredForGesture = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let visibleRect = visibleRectProvider?() else {
@@ -86,6 +91,40 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
             return
         }
         super.mouseUp(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if canHandleHorizontalSwipe?() == true, event.hasPreciseScrollingDeltas {
+            if event.phase == .began || event.phase == .mayBegin {
+                swipeAccumX = 0
+                swipeAccumY = 0
+                swipeTriggeredForGesture = false
+            }
+            if event.momentumPhase == [] && (event.phase == .began || event.phase == .changed) {
+                swipeAccumX += event.scrollingDeltaX
+                swipeAccumY += event.scrollingDeltaY
+                if !swipeTriggeredForGesture,
+                   abs(swipeAccumX) >= 26,
+                   abs(swipeAccumX) > abs(swipeAccumY) * 1.35 {
+                    swipeTriggeredForGesture = true
+                    // Natural scrolling: fingers sweeping left gives negative deltaX -> advance to right page (+1)
+                    let dir = event.isDirectionInvertedFromDevice
+                        ? (swipeAccumX < 0 ? 1 : -1)
+                        : (swipeAccumX > 0 ? 1 : -1)
+                    onHorizontalSwipe?(dir)
+                    return
+                }
+            }
+            if event.phase == .ended || event.phase == .cancelled {
+                swipeAccumX = 0
+                swipeAccumY = 0
+                swipeTriggeredForGesture = false
+            }
+            if swipeTriggeredForGesture {
+                return
+            }
+        }
+        super.scrollWheel(with: event)
     }
 }
 
@@ -173,6 +212,17 @@ public final class HUDController: NSObject {
             return self.state.phase == .standby || self.state.phase == .menu || self.state.phase == .settings
         }
 
+        hosting.canHandleHorizontalSwipe = { [weak self] in
+            self?.state.phase == .menu
+        }
+
+        hosting.onHorizontalSwipe = { [weak self] direction in
+            guard let self, self.state.phase == .menu else { return }
+            withAnimation(MotionCurves.morphSpring) {
+                self.state.setMenuPage(direction > 0 ? .motions : .curves)
+            }
+        }
+
         hosting.onDragMoved = { [weak self] nextOrigin in
             guard let self, let panel = self.panel else { return }
             self.isUserDraggingPanel = true
@@ -251,6 +301,15 @@ public final class HUDController: NSObject {
             return self.clipboard.deliver(payload, mode: mode, previousApp: self.previousApp)
         }
 
+        state.onDeliverRecipe = { [weak self] recipe, mode in
+            guard let self else { return nil }
+            let payload = RichClipboardPayload.build(
+                for: recipe,
+                format: self.state.preferences.copyFormat
+            )
+            return self.clipboard.deliver(payload, mode: mode, previousApp: self.previousApp)
+        }
+
         hotkeyGuard.onEvent = { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -285,16 +344,16 @@ public final class HUDController: NSObject {
         }
 
         stateCancellable = state.$phase
-            .combineLatest(state.$anchor)
+            .combineLatest(state.$anchor, state.$menuPage)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _, _ in
+            .sink { [weak self] _, _, _ in
                 self?.updateHUDHitRectForGestureGuard()
             }
 
-        // The editor has text fields, so the panel has to become key for typing to land in them
+        // Editors have text fields, so the panel has to become key for typing to land in them
         editorCancellable = state.$phase
             .removeDuplicates()
-            .filter { $0 == .editor }
+            .filter { $0 == .editor || $0 == .recipeEditor }
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
@@ -553,9 +612,47 @@ public final class HUDController: NSObject {
         }
     }
 
+    private func handleRecipeEditorKey(_ event: NSEvent) -> Bool {
+        if event.keyCode == 53 { // Escape
+            state.closeRecipeEditor()
+            return true
+        }
+        let isTyping = panel?.firstResponder is NSTextView
+        if event.modifierFlags.contains(.command), isTyping {
+            let action: Selector
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "v": action = #selector(NSText.paste(_:))
+            case "c": action = #selector(NSText.copy(_:))
+            case "x": action = #selector(NSText.cut(_:))
+            case "a": action = #selector(NSText.selectAll(_:))
+            default: return false
+            }
+            return NSApp.sendAction(action, to: nil, from: nil)
+        }
+        if isTyping { return false }
+        if event.keyCode == 36 || event.keyCode == 76 {
+            state.saveRecipeEditor()
+            return true
+        }
+        return false
+    }
+
     private func handleLocalKey(_ event: NSEvent) -> Bool {
         if state.phase == .editor {
             return handleEditorKey(event)
+        }
+        if state.phase == .recipeEditor {
+            return handleRecipeEditorKey(event)
+        }
+        if state.phase == .menu {
+            if event.keyCode == 123 { // Left arrow -> Curves
+                withAnimation(MotionCurves.morphSpring) { state.setMenuPage(.curves) }
+                return true
+            }
+            if event.keyCode == 124 { // Right arrow -> Motions
+                withAnimation(MotionCurves.morphSpring) { state.setMenuPage(.motions) }
+                return true
+            }
         }
         switch event.keyCode {
         case 53: // Escape

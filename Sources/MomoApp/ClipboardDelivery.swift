@@ -48,6 +48,51 @@ struct RichClipboardPayload {
         return RichClipboardPayload(plainText: plainText, html: html, rtf: rtf)
     }
 
+    @MainActor
+    static func build(
+        for recipe: MotionRecipe,
+        format: ClipboardCopyFormat
+    ) -> RichClipboardPayload {
+        switch format {
+        case .promptChip:
+            let plainText = recipe.promptReference
+            let title = recipe.name
+            let ms = Int(round(recipe.durationMs))
+            let detail = recipe.parameterSummary
+            let svg = miniRecipeSVG(for: recipe.kind)
+            let escapedTitle = escapeHTML(title)
+            let escapedDetail = escapeHTML(detail)
+            let html = """
+            <span style="display:inline-flex;align-items:center;gap:5px;padding:1.5px 7px 1.5px 5px;border-radius:6px;background:#ecece8;border:1px solid rgba(0,0,0,0.09);font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;font-size:12px;line-height:1.4;color:#1a1b1f;vertical-align:baseline;white-space:nowrap;">\(svg)<strong style="font-weight:600;color:#1a1b1f;">\(escapedTitle)</strong><span style="color:#656871;font-variant-numeric:tabular-nums;font-size:11px;font-weight:500;">\(ms) ms</span><span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#777a83;">\(escapedDetail)</span></span>
+            """
+            let rtf = buildRTF(title: title, ms: ms, detail: detail, id: nil)
+            return RichClipboardPayload(plainText: plainText, html: html, rtf: rtf)
+        case .json:
+            return RichClipboardPayload(plainText: recipe.compactAgentJSON())
+        case .css:
+            return RichClipboardPayload(plainText: recipe.cssSnippet())
+        case .framerMotion:
+            return RichClipboardPayload(plainText: recipe.framerMotionSnippet())
+        case .swiftUI:
+            return RichClipboardPayload(plainText: recipe.swiftUISnippet())
+        case .reanimated:
+            return RichClipboardPayload(plainText: recipe.reanimatedSnippet())
+        }
+    }
+
+    private static func miniRecipeSVG(for kind: MotionRecipeKind) -> String {
+        let d: String
+        switch kind {
+        case .stagger: d = "M 1.5 2.5 L 8.5 2.5 M 3.5 5.2 L 10.5 5.2 M 5.5 7.9 L 12.5 7.9"
+        case .textReveal: d = "M 2 3 L 11 3 M 2 6 L 8.5 6 M 1.5 8.8 L 12.5 8.8"
+        case .entrance: d = "M 2.5 2.5 L 11.5 2.5 M 7 8.5 L 7 4.5 M 5 6.3 L 7 4.5 L 9 6.3"
+        case .exit: d = "M 2.5 2.5 L 11.5 2.5 M 7 4.2 L 7 8.5 M 5 6.8 L 7 8.5 L 9 6.8"
+        case .sheet: d = "M 2.5 1.5 H 11.5 V 8.8 H 2.5 Z M 4 5.2 H 10"
+        case .pop: d = "M 3 2 H 11 V 8.2 H 3 Z M 5.5 4.2 H 8.5 V 6 H 5.5 Z"
+        }
+        return ##"<svg width="14" height="10" viewBox="0 0 14 10" fill="none" style="flex-shrink:0;"><path d="\##(d)" stroke="#1e2024" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+    }
+
     private static func displayTitle(for analysis: MotionAnalysis) -> String {
         switch analysis.detectedKind {
         case .easing: return analysis.fits.bezier.family

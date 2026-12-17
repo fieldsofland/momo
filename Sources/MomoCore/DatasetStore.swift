@@ -265,7 +265,8 @@ struct FreeformQualityGate {
             return [Check(name: "Easing Error", value: 100 * fits.bezier.rmse / range, limit: 5, unit: "%")]
 
         case .spring:
-            return [Check(name: "Spring Error", value: 100 * fits.spring.rmse / range, limit: 5, unit: "%")]
+            // Looser than easing: human-performed springs and drawn spring waves idealize hand wobble into a clean oscillator
+            return [Check(name: "Spring Error", value: 100 * fits.spring.rmse / range, limit: 18, unit: "%")]
 
         case .bounce:
             // Looser than easing: gravity arcs idealize a hand-drawn ball, and that cleanup is the point of the model

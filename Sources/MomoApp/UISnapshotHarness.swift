@@ -384,6 +384,41 @@ public enum UISnapshotHarness {
             state.copyFeedbackProgress = 0.58
         }
 
+        // 20. Motions Page: Row Stagger Hovered (Live Programmatic Preview at 52%)
+        captureState(
+            filename: "20_motions_stagger.png",
+            title: "Motions Page: Row Stagger",
+            subtitle: "Two-finger swipe page 2 with live programmatic hover preview (272 x 326 pt)"
+        ) { state in
+            state.phase = .menu
+            state.menuPage = .motions
+            state.hoveredRecipeId = "rcp_row_stagger"
+            state.forcedRecipePreviewPhase = 0.52
+        }
+
+        // 21. Motions Page: Text Mask Reveal Hovered (at 48%)
+        captureState(
+            filename: "21_motions_text_reveal.png",
+            title: "Motions Page: Text Mask Reveal",
+            subtitle: "Masked line-by-line upward text reveal driven by Dease curve"
+        ) { state in
+            state.phase = .menu
+            state.menuPage = .motions
+            state.hoveredRecipeId = "rcp_text_mask"
+            state.forcedRecipePreviewPhase = 0.48
+        }
+
+        // 22. Motion Recipe Editor
+        captureState(
+            filename: "22_recipe_editor.png",
+            title: "Motion Recipe Editor",
+            subtitle: "Create or customize staggers, text reveals, entrances, exits, sheets, and pops"
+        ) { state in
+            state.phase = .recipeEditor
+            state.recipeEditor.begin(editing: RecipeStore.defaultStarterRecipes.first, availableCurves: state.presets)
+            state.forcedRecipePreviewPhase = 0.55
+        }
+
         return results
     }
 }

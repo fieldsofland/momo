@@ -3,13 +3,19 @@ import AppKit
 import SwiftUI
 import MomoCore
 
+public enum MenuPage: String, Equatable, CaseIterable {
+    case curves = "Curves"
+    case motions = "Motions"
+}
+
 public enum HUDPhase: Equatable {
     case standby       // Tiny anodized pill waiting in the corner (~0% idle CPU)
     case armed         // Pure MacBook trackpad ready for finger touch
     case recording     // Live capture on trackpad glass
     case confirmed     // Brief clean replay + "Pasted" confirmation (Space to Redo, auto-collapses after push-to-talk)
-    case menu          // Clean Curves drawer (opened via tap hotkey or clicking pill)
-    case editor        // Easing & Spring curve editor (opened from the Curves drawer)
+    case menu          // Clean Curves & Motions paged drawer (opened via tap hotkey or clicking pill)
+    case editor        // Easing & Spring curve editor (opened from the Curves page)
+    case recipeEditor  // Motion Recipe editor (opened from the Motions page)
     case settings      // Settings panel (Delivery, Format, Finish, Trigger, Permissions)
 }
 
@@ -52,9 +58,11 @@ public final class MomoState: ObservableObject {
         case .armed, .recording, .confirmed:
             return CGSize(width: 356, height: 234)
         case .menu:
-            return CGSize(width: 272, height: 286)
+            return CGSize(width: 272, height: menuPage == .motions ? 326 : 286)
         case .editor:
             return CGSize(width: 356, height: 336)
+        case .recipeEditor:
+            return CGSize(width: 356, height: 274)
         case .settings:
             return CGSize(width: 288, height: 316)
         }
@@ -71,11 +79,16 @@ public final class MomoState: ObservableObject {
     @Published public var liveElapsedMs: Double = 0
     @Published public var waitingForFingerLift: Bool = false
 
-    // Latest analysis & presets
+    // Latest analysis, presets & motion recipes
     @Published public var lastTake: RecordedTake? = nil
+    @Published public var menuPage: MenuPage = .curves
     @Published public var presets: [MotionPreset]
     @Published public var activePresetId: String? = nil
     @Published public var hoveredPresetId: String? = nil
+    @Published public var recipes: [MotionRecipe]
+    @Published public var activeRecipeId: String? = nil
+    @Published public var hoveredRecipeId: String? = nil
+    @Published public var forcedRecipePreviewPhase: Double? = nil
     @Published public var statusLine: String = ""
     @Published public var didAutoPaste: Bool = false
 
@@ -86,21 +99,26 @@ public final class MomoState: ObservableObject {
     @Published public var copyFeedbackProgress: Double = 0
     @Published public var copyFeedbackLabel = ""
     @Published public var copiedPresetId: String?
+    @Published public var copiedRecipeId: String?
     private var feedbackTask: Task<Void, Never>?
 
     public let isOneShotCapture: Bool
     public var onCommit: ((MotionAnalysis) -> Void)?
     var onDeliverOutput: ((MotionAnalysis, OutputDeliveryMode) -> OutputDeliveryMode?)?
+    var onDeliverRecipe: ((MotionRecipe, OutputDeliveryMode) -> OutputDeliveryMode?)?
     public var onHotkeyChanged: ((HotkeyChoice) -> Void)?
     public var onCancel: (() -> Void)?
     public var onSuppressionChanged: ((Bool) -> Void)?
 
-    /// Working copy behind the curve editor
+    /// Working copies behind the curve & motion recipe editors
     public let editor = CurveEditorModel()
+    public let recipeEditor = MotionRecipeEditorModel()
 
     private let capture = TrackpadCapture()
     private let presetStore: PresetStore
+    private let recipeStore: RecipeStore
     private var presetWatcher: PresetFileWatcher? = nil
+    private var recipeWatcher: PresetFileWatcher? = nil
     private var currentTakeFrames: [TrackpadFrame] = []
     private var recordingStartMs: Double? = nil
     private var hadAnyTouchesInTake: Bool = false
@@ -120,11 +138,14 @@ public final class MomoState: ObservableObject {
         oneShot: Bool,
         initialContext: StageContext = .card,
         startInStandby: Bool = false,
-        presetStore: PresetStore = PresetStore()
+        presetStore: PresetStore = PresetStore(),
+        recipeStore: RecipeStore = RecipeStore()
     ) {
         self.isOneShotCapture = oneShot
         self.presetStore = presetStore
+        self.recipeStore = recipeStore
         self.presets = presetStore.allPresets()
+        self.recipes = recipeStore.allRecipes()
         _ = initialContext
         self.phase = startInStandby ? .standby : .armed
 
@@ -136,13 +157,19 @@ public final class MomoState: ObservableObject {
     }
 
     public func startHardwareCapture() {
-        // Presets saved by an MCP agent or another process show up without reopening the drawer
+        // Presets and recipes saved by an MCP agent or another process show up without reopening the drawer
         let watcher = PresetFileWatcher(fileURL: presetStore.fileURL) { [weak self] in
             MainActor.assumeIsolated { self?.reloadPresets() }
         }
         watcher.start()
         presetWatcher = watcher
+        let rWatcher = PresetFileWatcher(fileURL: recipeStore.fileURL) { [weak self] in
+            MainActor.assumeIsolated { self?.reloadRecipes() }
+        }
+        rWatcher.start()
+        recipeWatcher = rWatcher
         reloadPresets()
+        reloadRecipes()
         syncHardwareAndTimersForPhase()
         updateSystemSuppression()
     }
@@ -156,6 +183,8 @@ public final class MomoState: ObservableObject {
         editor.stopPreview()
         presetWatcher?.stop()
         presetWatcher = nil
+        recipeWatcher?.stop()
+        recipeWatcher = nil
         capture.stop()
         isHardwareTrackpadActive = false
         onSuppressionChanged?(false)
@@ -212,9 +241,17 @@ public final class MomoState: ObservableObject {
         isHandsFreeLocked = false
         isPushToTalkHeld = false
         reloadPresets()
+        reloadRecipes()
         phase = .menu
         syncHardwareAndTimersForPhase()
         updateSystemSuppression()
+    }
+
+    public func setMenuPage(_ page: MenuPage) {
+        guard menuPage != page else { return }
+        hoveredPresetId = nil
+        hoveredRecipeId = nil
+        menuPage = page
     }
 
     public func setHandsFreeLock(_ locked: Bool) {
@@ -259,6 +296,10 @@ public final class MomoState: ObservableObject {
     public func handleEscape() {
         if phase == .editor {
             closeEditor()
+            return
+        }
+        if phase == .recipeEditor {
+            closeRecipeEditor()
             return
         }
         autoCollapseTask?.cancel()
@@ -401,10 +442,65 @@ public final class MomoState: ObservableObject {
         do {
             let saved = try presetStore.upsert(editor.makePreset()).preset
             openMenu()
+            menuPage = .curves
             activePresetId = saved.id
             hoveredPresetId = saved.id
         } catch {
             editor.saveError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Motion Recipes (Motions Page)
+
+    public func reloadRecipes() {
+        guard let latest = try? recipeStore.readRecipes() else { return }
+        guard latest != recipes else { return }
+        recipes = latest
+    }
+
+    public func pickAndPasteRecipe(_ recipe: MotionRecipe) {
+        autoCollapseTask?.cancel()
+        finishTimer?.invalidate()
+        finishTimer = nil
+        activeRecipeId = recipe.id
+        deliverRecipe(recipe)
+    }
+
+    public func deleteRecipe(_ recipe: MotionRecipe) {
+        try? recipeStore.delete(id: recipe.id)
+        reloadRecipes()
+    }
+
+    public func openRecipeEditor(_ recipe: MotionRecipe? = nil) {
+        autoCollapseTask?.cancel()
+        finishTimer?.invalidate()
+        finishTimer = nil
+        isHandsFreeLocked = false
+        isPushToTalkHeld = false
+        hoveredRecipeId = nil
+        recipeEditor.begin(editing: recipe, availableCurves: presets)
+        phase = .recipeEditor
+        syncHardwareAndTimersForPhase()
+        updateSystemSuppression()
+    }
+
+    public func closeRecipeEditor() {
+        openMenu()
+        menuPage = .motions
+    }
+
+    public func saveRecipeEditor() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        guard recipeEditor.canSave else { return }
+        do {
+            let saved = try recipeStore.upsert(recipeEditor.makeRecipe()).recipe
+            reloadRecipes()
+            openMenu()
+            menuPage = .motions
+            activeRecipeId = saved.id
+            hoveredRecipeId = saved.id
+        } catch {
+            recipeEditor.saveError = error.localizedDescription
         }
     }
 
@@ -592,6 +688,20 @@ public final class MomoState: ObservableObject {
         runCopyFeedback(remaining: presetId == nil ? 0.96 : 0.56)
     }
 
+    private func deliverRecipe(_ recipe: MotionRecipe) {
+        clearCopyFeedback()
+        let mode = preferences.deliveryMode
+        guard let result = onDeliverRecipe?(recipe, mode) else {
+            statusLine = "Couldn’t copy motion"
+            return
+        }
+        didAutoPaste = result == .autoPaste
+        copyFeedbackLabel = didAutoPaste ? "Pasted" : "Copied"
+        copiedRecipeId = recipe.id
+        statusLine = "\(recipe.name) / \(copyFeedbackLabel)"
+        runCopyFeedback(remaining: 0.56)
+    }
+
     private func runCopyFeedback(remaining: TimeInterval) {
         feedbackTask?.cancel()
         let start = ProcessInfo.processInfo.systemUptime
@@ -602,7 +712,7 @@ public final class MomoState: ObservableObject {
                 let progress = min(1, initial + elapsed / MotionCurves.clipboardDuration)
                 if self.copyFeedbackProgress != progress { self.copyFeedbackProgress = progress }
                 if elapsed >= remaining {
-                    if self.phase == .menu && self.copiedPresetId != nil {
+                    if self.phase == .menu && (self.copiedPresetId != nil || self.copiedRecipeId != nil) {
                         self.enterStandby()
                     } else {
                         self.clearCopyFeedback()
@@ -621,6 +731,7 @@ public final class MomoState: ObservableObject {
         guard !copyFeedbackLabel.isEmpty else { return }
         copyFeedbackLabel = ""
         copiedPresetId = nil
+        copiedRecipeId = nil
         copyFeedbackProgress = 0
     }
 
@@ -639,7 +750,7 @@ public final class MomoState: ObservableObject {
     private func syncHardwareAndTimersForPhase() {
         if phase != .editor { editor.stopPreview() }
         switch phase {
-        case .standby, .menu, .editor, .settings:
+        case .standby, .menu, .editor, .recipeEditor, .settings:
             capture.stop()
             isHardwareTrackpadActive = false
             stopReplayClock()

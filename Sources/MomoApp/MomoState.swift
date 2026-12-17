@@ -5,7 +5,7 @@ import MomoCore
 
 public enum MenuPage: String, Equatable, CaseIterable {
     case curves = "Curves"
-    case motions = "Motions"
+    case motions = "Motion"
 }
 
 public enum HUDPhase: Equatable {
@@ -58,7 +58,7 @@ public final class MomoState: ObservableObject {
         case .armed, .recording, .confirmed:
             return CGSize(width: 356, height: 234)
         case .menu:
-            return CGSize(width: 272, height: menuPage == .motions ? 326 : 286)
+            return CGSize(width: 272, height: 326)
         case .editor:
             return CGSize(width: 356, height: 336)
         case .recipeEditor:

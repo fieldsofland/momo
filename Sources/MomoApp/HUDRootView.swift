@@ -317,34 +317,48 @@ public struct HUDRootView: View {
             .padding(.top, 9)
             .padding(.bottom, 7)
 
-            // Recessed etched-glass tray identical to the trackpad surface — slides smoothly between Curves & Motions
+            // Recessed etched-glass tray identical to the trackpad surface — slides smoothly between Curves & Motion
             ZStack {
                 EtchedGlassSurface(finish: finish, cornerRadius: 12)
 
                 if state.menuPage == .curves {
                     curvesPageTray(finish: finish)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.asymmetric(
                             insertion: .move(edge: .leading).combined(with: .opacity),
                             removal: .move(edge: .leading).combined(with: .opacity)
                         ))
                 } else {
                     motionsPageTray(finish: finish)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.asymmetric(
                             insertion: .move(edge: .trailing).combined(with: .opacity),
                             removal: .move(edge: .trailing).combined(with: .opacity)
                         ))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .padding(.horizontal, 7)
 
-            // Machined hardware footer: 5 anodized finish samples + subtle 2-dot page indicator
+            // Machined hardware footer: fixed height so swatches & pagination dots never shift vertically
             HStack(spacing: 8) {
                 FinishSwatches(state: state, compact: true)
 
                 Spacer()
 
-                // Two-finger swipe / click page indicator dots
+                if !state.isAccessibilityGranted {
+                    Button("Grant") {
+                        HotkeyAndGestureGuard.openAccessibilitySettings()
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .help("Grant Accessibility Access")
+                    .accessibilityLabel("Grant Accessibility Access")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(finish.accentColor)
+                }
+
+                // Two-finger swipe / click page indicator dots anchored cleanly at bottom right
                 HStack(spacing: 5) {
                     ForEach(MenuPage.allCases, id: \.self) { page in
                         let active = state.menuPage == page
@@ -362,20 +376,9 @@ public struct HUDRootView: View {
                     }
                 }
                 .animation(MotionCurves.hoverSpring, value: state.menuPage)
-
-                if !state.isAccessibilityGranted {
-                    Button("Grant") {
-                        HotkeyAndGestureGuard.openAccessibilitySettings()
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .help("Grant Accessibility Access")
-                    .accessibilityLabel("Grant Accessibility Access")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(finish.accentColor)
-                }
             }
+            .frame(height: 30)
             .padding(.horizontal, 13)
-            .padding(.vertical, 9)
         }
     }
 

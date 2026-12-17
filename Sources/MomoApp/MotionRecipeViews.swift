@@ -513,7 +513,7 @@ struct MotionRecipeEditorView: View {
                     HugeIcon(.collapse, size: 10.5, lineWidth: 2.0)
                 }
                 .buttonStyle(MotionKeycapStyle(finish: finish, compact: true))
-                .help("Back to Motions")
+                .help("Back to Motion")
             }
             .padding(.horizontal, 13)
             .padding(.top, 9)

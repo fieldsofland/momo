@@ -387,7 +387,7 @@ public enum UISnapshotHarness {
         // 20. Motions Page: Row Stagger Hovered (Live Programmatic Preview at 52%)
         captureState(
             filename: "20_motions_stagger.png",
-            title: "Motions Page: Row Stagger",
+            title: "Motion Page: Row Stagger",
             subtitle: "Two-finger swipe page 2 with live programmatic hover preview (272 x 326 pt)"
         ) { state in
             state.phase = .menu
@@ -399,7 +399,7 @@ public enum UISnapshotHarness {
         // 21. Motions Page: Text Mask Reveal Hovered (at 48%)
         captureState(
             filename: "21_motions_text_reveal.png",
-            title: "Motions Page: Text Mask Reveal",
+            title: "Motion Page: Text Mask Reveal",
             subtitle: "Masked line-by-line upward text reveal driven by Dease curve"
         ) { state in
             state.phase = .menu

@@ -588,7 +588,7 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "list_recipes",
-                "description": "List saved motion recipes (staggers, text reveals, entrances, exits, sheets, pops) shown on the Motions page in Momo.",
+                "description": "List saved motion recipes (staggers, text reveals, entrances, exits, sheets, pops) shown on the Motion page in Momo.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [String: Any]()
@@ -596,7 +596,7 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "add_recipe",
-                "description": "Add or update a reusable motion recipe (stagger, textReveal, entrance, exit, sheet, pop) in Momo. References a saved curve name or explicit cubic-bezier and appears live on the Motions page immediately.",
+                "description": "Add or update a reusable motion recipe (stagger, textReveal, entrance, exit, sheet, pop) in Momo. References a saved curve name or explicit cubic-bezier and appears live on the Motion page immediately.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [

@@ -494,22 +494,23 @@ public struct HUDRootView: View {
     }
 
     private func motionsPageTray(finish: MacBookFinish) -> some View {
-        let previewRecipe = state.recipes.first(where: { $0.id == state.hoveredRecipeId })
+        let displayedId = state.forcedRecipePreviewPhase != nil
+            ? (state.hoveredRecipeId ?? state.previewedRecipeId)
+            : state.previewedRecipeId
+        let previewRecipe = state.recipes.first(where: { $0.id == displayedId })
             ?? state.recipes.first(where: { $0.id == state.activeRecipeId })
             ?? state.recipes.first
-        let isHoveringAny = state.hoveredRecipeId != nil
 
         return VStack(spacing: 0) {
-            // Live programmatic hover preview stage (zero video, real 60fps curve evaluation)
+            // Clean centered programmatic preview stage (starts playing after hover-intent settle)
             if let previewRecipe {
                 MotionRecipePreviewStage(
                     recipe: previewRecipe,
                     finish: finish,
-                    isAnimating: isHoveringAny,
-                    forcedPhase: state.forcedRecipePreviewPhase,
-                    showCaption: true
+                    isAnimating: state.isPreviewingRecipe,
+                    forcedPhase: state.forcedRecipePreviewPhase
                 )
-                .frame(height: 76)
+                .frame(height: 68)
                 .padding(.horizontal, 6)
                 .padding(.top, 6)
                 .padding(.bottom, 3)
@@ -583,7 +584,11 @@ public struct HUDRootView: View {
                             }
                             .animation(MotionCurves.hoverSpring, value: showsEdit)
                             .onHover { inside in
-                                state.hoveredRecipeId = inside ? recipe.id : (state.hoveredRecipeId == recipe.id ? nil : state.hoveredRecipeId)
+                                if inside {
+                                    state.setHoveredRecipe(recipe.id)
+                                } else if state.hoveredRecipeId == recipe.id {
+                                    state.setHoveredRecipe(nil)
+                                }
                             }
                             .contextMenu {
                                 Button("Edit Motion") {

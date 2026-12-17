@@ -88,7 +88,10 @@ public final class MomoState: ObservableObject {
     @Published public var recipes: [MotionRecipe]
     @Published public var activeRecipeId: String? = nil
     @Published public var hoveredRecipeId: String? = nil
+    @Published public var previewedRecipeId: String? = nil
+    @Published public var isPreviewingRecipe: Bool = false
     @Published public var forcedRecipePreviewPhase: Double? = nil
+    private var recipeHoverIntentTask: Task<Void, Never>? = nil
     @Published public var statusLine: String = ""
     @Published public var didAutoPaste: Bool = false
 
@@ -176,6 +179,8 @@ public final class MomoState: ObservableObject {
 
     public func stopHardwareCapture() {
         clearCopyFeedback()
+        recipeHoverIntentTask?.cancel()
+        recipeHoverIntentTask = nil
         autoCollapseTask?.cancel()
         finishTimer?.invalidate()
         finishTimer = nil
@@ -250,8 +255,37 @@ public final class MomoState: ObservableObject {
     public func setMenuPage(_ page: MenuPage) {
         guard menuPage != page else { return }
         hoveredPresetId = nil
-        hoveredRecipeId = nil
+        setHoveredRecipe(nil)
         menuPage = page
+    }
+
+    /// Hover-intent debounce so skimming quickly across Motion rows never triggers janky preview restarts.
+    /// Row highlight updates immediately; the preview stage switches and animates only once the cursor settles.
+    public func setHoveredRecipe(_ id: String?) {
+        hoveredRecipeId = id
+        recipeHoverIntentTask?.cancel()
+        recipeHoverIntentTask = nil
+
+        if let id {
+            // If we are already settled on this exact recipe, resume gently after a short beat;
+            // when switching to a different row, wait 180 ms so rapid fly-bys stay completely calm.
+            let delayNs: UInt64 = (previewedRecipeId == id && isPreviewingRecipe) ? 0 : 180_000_000
+            recipeHoverIntentTask = Task { @MainActor [weak self] in
+                if delayNs > 0 {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                }
+                guard !Task.isCancelled, let self, self.hoveredRecipeId == id else { return }
+                self.previewedRecipeId = id
+                self.isPreviewingRecipe = true
+            }
+        } else {
+            // Short grace window so crossing the 1 pt gap between two rows doesn't flicker the preview off.
+            recipeHoverIntentTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled, let self, self.hoveredRecipeId == nil else { return }
+                self.isPreviewingRecipe = false
+            }
+        }
     }
 
     public func setHandsFreeLock(_ locked: Bool) {
@@ -477,7 +511,10 @@ public final class MomoState: ObservableObject {
         finishTimer = nil
         isHandsFreeLocked = false
         isPushToTalkHeld = false
+        recipeHoverIntentTask?.cancel()
+        recipeHoverIntentTask = nil
         hoveredRecipeId = nil
+        isPreviewingRecipe = false
         recipeEditor.begin(editing: recipe, availableCurves: presets)
         phase = .recipeEditor
         syncHardwareAndTimersForPhase()

@@ -13,7 +13,6 @@ struct MotionRecipePreviewStage: View {
     /// When `forcedPhase` is supplied (e.g. deterministic Retina snapshots), renders at that exact moment in `[0, 1]`.
     var isAnimating: Bool = true
     var forcedPhase: Double? = nil
-    var showCaption: Bool = true
 
     @State private var startDate = Date()
 
@@ -27,40 +26,27 @@ struct MotionRecipePreviewStage: View {
                         .strokeBorder(finish.subtleBorder.opacity(0.65), lineWidth: 0.5)
                 )
 
-            if let forcedPhase {
-                stageContent(elapsedMs: forcedPhase * recipe.totalCycleMs)
-            } else if isAnimating {
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-                    let activeMs = max(160.0, recipe.totalCycleMs)
-                    let holdMs = 560.0
-                    let periodMs = activeMs + holdMs
-                    let elapsed = context.date.timeIntervalSince(startDate) * 1000.0
-                    let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
-                    let animMs = max(0, min(activeMs, modMs))
-                    stageContent(elapsedMs: animMs)
-                }
-            } else {
-                // Resting calm state: show final settled composition
-                stageContent(elapsedMs: recipe.kind == .exit ? 0 : recipe.totalCycleMs)
-            }
-
-            if showCaption {
-                VStack {
-                    Spacer()
-                    HStack(spacing: 4) {
-                        Text(recipe.curveName)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(finish.secondaryInk.opacity(0.88))
-                            .lineLimit(1)
-                        Spacer()
-                        Text(isAnimating ? "Live Preview" : "Hover to Preview")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(finish.secondaryInk.opacity(isAnimating ? 0.72 : 0.52))
+            Group {
+                if let forcedPhase {
+                    stageContent(elapsedMs: forcedPhase * recipe.totalCycleMs)
+                } else if isAnimating {
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+                        let activeMs = max(160.0, recipe.totalCycleMs)
+                        let holdMs = 560.0
+                        let periodMs = activeMs + holdMs
+                        let elapsed = context.date.timeIntervalSince(startDate) * 1000.0
+                        let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
+                        let animMs = max(0, min(activeMs, modMs))
+                        stageContent(elapsedMs: animMs)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 5)
+                } else {
+                    // Resting calm state: show final settled composition
+                    stageContent(elapsedMs: recipe.kind == .exit ? 0 : recipe.totalCycleMs)
                 }
             }
+            .id(recipe.id)
+            .transition(.opacity)
+            .animation(MotionCurves.contentReveal, value: recipe.id)
         }
         .onChange(of: recipe.id) { _, _ in
             startDate = Date()
@@ -72,24 +58,20 @@ struct MotionRecipePreviewStage: View {
 
     @ViewBuilder
     private func stageContent(elapsedMs: Double) -> some View {
-        let bottomPad: CGFloat = showCaption ? 14 : 0
-        Group {
-            switch recipe.kind {
-            case .stagger:
-                staggerPreview(elapsedMs: elapsedMs)
-            case .textReveal:
-                textRevealPreview(elapsedMs: elapsedMs)
-            case .entrance:
-                cardMovePreview(elapsedMs: elapsedMs, isExit: false)
-            case .exit:
-                cardMovePreview(elapsedMs: elapsedMs, isExit: true)
-            case .sheet:
-                sheetPreview(elapsedMs: elapsedMs)
-            case .pop:
-                popPreview(elapsedMs: elapsedMs)
-            }
+        switch recipe.kind {
+        case .stagger:
+            staggerPreview(elapsedMs: elapsedMs)
+        case .textReveal:
+            textRevealPreview(elapsedMs: elapsedMs)
+        case .entrance:
+            cardMovePreview(elapsedMs: elapsedMs, isExit: false)
+        case .exit:
+            cardMovePreview(elapsedMs: elapsedMs, isExit: true)
+        case .sheet:
+            sheetPreview(elapsedMs: elapsedMs)
+        case .pop:
+            popPreview(elapsedMs: elapsedMs)
         }
-        .padding(.bottom, bottomPad)
     }
 
     private func itemProgress(index: Int, elapsedMs: Double) -> Double {
@@ -544,8 +526,7 @@ struct MotionRecipeEditorView: View {
                     recipe: previewRecipe,
                     finish: finish,
                     isAnimating: true,
-                    forcedPhase: state.forcedRecipePreviewPhase,
-                    showCaption: true
+                    forcedPhase: state.forcedRecipePreviewPhase
                 )
                 .padding(7)
             }

@@ -51,6 +51,13 @@ struct MotionRecipePreviewStage: View {
                                 stageContent(elapsedMs: 0)
                                     .opacity(fade)
                             }
+                        } else if recipe.role == .ambient {
+                            // Continuous calm ambient cycle (e.g. shimmer sweep)
+                            let sweepMs = max(700.0, activeMs)
+                            let restMs = 420.0
+                            let periodMs = sweepMs + restMs
+                            let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
+                            stageContent(elapsedMs: min(sweepMs, modMs) * (activeMs / sweepMs))
                         } else if recipe.role == .emphasis || recipe.role == .transition {
                             // Interactive micro-motion: rest -> forward -> hold -> return -> long calm pause
                             let leadMs = 420.0
@@ -129,6 +136,26 @@ struct MotionRecipePreviewStage: View {
             buttonPreview(elapsedMs: elapsedMs)
         case .tabs:
             tabsPreview(elapsedMs: elapsedMs)
+        case .popover:
+            popoverPreview(elapsedMs: elapsedMs)
+        case .accordion:
+            accordionPreview(elapsedMs: elapsedMs)
+        case .morph:
+            morphPreview(elapsedMs: elapsedMs)
+        case .number:
+            numberPreview(elapsedMs: elapsedMs)
+        case .icon:
+            iconSwapPreview(elapsedMs: elapsedMs)
+        case .drawer:
+            drawerPreview(elapsedMs: elapsedMs)
+        case .carousel:
+            carouselPreview(elapsedMs: elapsedMs)
+        case .toggle:
+            togglePreview(elapsedMs: elapsedMs)
+        case .progress:
+            progressPreview(elapsedMs: elapsedMs)
+        case .shimmer:
+            shimmerPreview(elapsedMs: elapsedMs)
         }
     }
 
@@ -471,6 +498,362 @@ struct MotionRecipePreviewStage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: - 10. Trigger-Anchored Popover / Menu
+
+    private func popoverPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let sc = 0.84 + 0.16 * p
+        let op = recipe.fromOpacity + (recipe.toOpacity - recipe.fromOpacity) * p
+        let yOff = (1.0 - p) * -4.0
+
+        return VStack(alignment: .trailing, spacing: 4) {
+            Capsule()
+                .fill(finish.primaryInk.opacity(0.28))
+                .frame(width: 24, height: 8)
+
+            VStack(alignment: .leading, spacing: 4) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.74))
+                    .frame(width: 44, height: 3.2)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.42))
+                    .frame(width: 34, height: 3.0)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.42))
+                    .frame(width: 39, height: 3.0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.13 : 0.17))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(finish.primaryInk.opacity(0.30), lineWidth: 0.65)
+                    )
+            )
+            .scaleEffect(CGFloat(sc), anchor: .topTrailing)
+            .offset(y: CGFloat(yOff))
+            .opacity(max(0, min(1, op)))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 11. Accordion / Disclosure
+
+    private func accordionPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let bodyHeight = CGFloat(max(0, min(1, p))) * 22.0
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 7.5, weight: .semibold))
+                    .foregroundStyle(finish.primaryInk.opacity(0.75))
+                    .rotationEffect(.degrees(90.0 * p))
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.82))
+                    .frame(width: 54, height: 3.8)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 18)
+
+            VStack(alignment: .leading, spacing: 4) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.40))
+                    .frame(width: 72, height: 3.0)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.28))
+                    .frame(width: 52, height: 3.0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 5)
+            .frame(height: bodyHeight, alignment: .topLeading)
+            .opacity(max(0, min(1, (p - 0.15) / 0.85)))
+            .clipped()
+        }
+        .frame(width: 108)
+        .background(
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.10 : 0.13))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.22), lineWidth: 0.65)
+                )
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 12. Shared-Element Container Morph
+
+    private func morphPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let w = CGFloat(50.0 + 58.0 * p)
+        let h = CGFloat(18.0 + 26.0 * p)
+        let r = CGFloat(9.0 - 2.0 * p)
+        let detailOpacity = max(0, min(1, (p - 0.35) / 0.65))
+        let pillOpacity = max(0, min(1, 1.0 - p * 2.2))
+
+        return ZStack {
+            RoundedRectangle(cornerRadius: r, style: .continuous)
+                .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.12 : 0.16))
+                .overlay(
+                    RoundedRectangle(cornerRadius: r, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.28), lineWidth: 0.65)
+                )
+                .frame(width: w, height: h)
+
+            HStack(spacing: 4) {
+                Circle().fill(finish.accentColor.opacity(0.9)).frame(width: 4.5, height: 4.5)
+                RoundedRectangle(cornerRadius: 1.5).fill(finish.primaryInk.opacity(0.8)).frame(width: 24, height: 3)
+            }
+            .opacity(pillOpacity)
+
+            HStack(spacing: 7) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.28))
+                    .frame(width: 22, height: 22)
+                VStack(alignment: .leading, spacing: 4) {
+                    RoundedRectangle(cornerRadius: 1.5).fill(finish.primaryInk.opacity(0.82)).frame(width: 54, height: 3.5)
+                    RoundedRectangle(cornerRadius: 1.5).fill(finish.primaryInk.opacity(0.36)).frame(width: 38, height: 3.0)
+                }
+            }
+            .opacity(detailOpacity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 13. Rolling Number / Tabular Counter
+
+    private func numberPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let current = Int(round(24.0 + 104.0 * p))
+        let formatted = String(format: "%03d", current)
+        let frac = (24.0 + 104.0 * p) - floor(24.0 + 104.0 * p)
+
+        return HStack(spacing: 4) {
+            Text("$")
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .foregroundStyle(finish.secondaryInk)
+            Text(formatted)
+                .font(.system(size: 18, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(finish.primaryInk.opacity(0.94))
+                .offset(y: CGFloat((0.5 - frac) * 1.4))
+                .frame(height: 22)
+                .clipped()
+            Text(".00")
+                .font(.system(size: 11, weight: .regular, design: .rounded).monospacedDigit())
+                .foregroundStyle(finish.secondaryInk.opacity(0.75))
+                .padding(.top, 3)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(finish.primaryInk.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.18), lineWidth: 0.6)
+                )
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 14. Icon / State Swap (Copy -> Check)
+
+    private func iconSwapPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let outP = max(0, min(1, p * 2.0))
+        let inP = max(0, min(1, (p - 0.35) / 0.65))
+
+        return ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.11 : 0.15))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.24 + inP * 0.20), lineWidth: 0.7)
+                )
+                .frame(width: 34, height: 34)
+
+            Image(systemName: "doc.on.doc")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(finish.primaryInk.opacity(0.84))
+                .scaleEffect(CGFloat(1.0 - 0.45 * outP))
+                .rotationEffect(.degrees(-14.0 * outP))
+                .opacity(1.0 - outP)
+
+            Image(systemName: "checkmark")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(finish.accentColor)
+                .scaleEffect(CGFloat(0.55 + 0.45 * inP))
+                .rotationEffect(.degrees(12.0 * (1.0 - inP)))
+                .opacity(inP)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 15. Edge-Anchored Side Drawer
+
+    private func drawerPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let fromRight = (recipe.direction == .left)
+        let drawerW: CGFloat = 38
+        let xOff = fromRight ? drawerW * CGFloat(1.0 - p) : -drawerW * CGFloat(1.0 - p)
+
+        return ZStack(alignment: fromRight ? .trailing : .leading) {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.black.opacity(0.22 * max(0, min(1, p))))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.16), lineWidth: 0.75)
+                )
+                .frame(width: 96, height: 46)
+
+            VStack(alignment: .leading, spacing: 5) {
+                RoundedRectangle(cornerRadius: 1.5).fill(finish.primaryInk.opacity(0.75)).frame(width: 22, height: 3.5)
+                RoundedRectangle(cornerRadius: 1.5).fill(finish.primaryInk.opacity(0.36)).frame(width: 26, height: 3)
+                RoundedRectangle(cornerRadius: 1.5).fill(finish.primaryInk.opacity(0.36)).frame(width: 18, height: 3)
+                Spacer(minLength: 0)
+            }
+            .padding(6)
+            .frame(width: drawerW, height: 42, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.15 : 0.20))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(finish.primaryInk.opacity(0.30), lineWidth: 0.6)
+                    )
+            )
+            .padding(2)
+            .offset(x: xOff)
+        }
+        .frame(width: 96, height: 46)
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 16. Horizontal Carousel / Card Rail
+
+    private func carouselPreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let cardW: CGFloat = 46
+        let gap: CGFloat = 6
+        let step = cardW + gap
+
+        return HStack(spacing: gap) {
+            ForEach(0..<3, id: \.self) { idx in
+                let centerFocus = max(0, 1.0 - abs(Double(idx) - (0.5 + p)))
+                let sc = 0.90 + 0.10 * centerFocus
+                let op = 0.42 + 0.58 * centerFocus
+                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                    .fill(finish.primaryInk.opacity(0.14 + 0.14 * centerFocus))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                            .strokeBorder(finish.primaryInk.opacity(0.20 + 0.20 * centerFocus), lineWidth: 0.65)
+                    )
+                    .frame(width: cardW, height: 30)
+                    .scaleEffect(CGFloat(sc))
+                    .opacity(op)
+            }
+        }
+        .offset(x: CGFloat(0.5 - p) * step * 0.85)
+        .frame(width: 132, height: 44)
+        .clipped()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 17. Toggle / Switch
+
+    private func togglePreview(elapsedMs: Double) -> some View {
+        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let trackW: CGFloat = 44
+        let trackH: CGFloat = 24
+        let thumbD: CGFloat = 18
+        let travel = trackW - thumbD - 6
+
+        return ZStack(alignment: .leading) {
+            Capsule()
+                .fill(finish.primaryInk.opacity(0.14))
+                .overlay(
+                    Capsule()
+                        .fill(finish.accentColor.opacity(0.75 * max(0, min(1, p))))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(finish.primaryInk.opacity(0.24), lineWidth: 0.65)
+                )
+                .frame(width: trackW, height: trackH)
+
+            Circle()
+                .fill(finish.primaryInk.opacity(0.95))
+                .frame(width: thumbD, height: thumbD)
+                .padding(.leading, 3)
+                .offset(x: CGFloat(p) * travel)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 18. Progress Ring & Bar
+
+    private func progressPreview(elapsedMs: Double) -> some View {
+        let p = max(0, min(1, itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)))
+        return HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .stroke(finish.primaryInk.opacity(0.16), lineWidth: 2.6)
+                Circle()
+                    .trim(from: 0, to: CGFloat(p))
+                    .stroke(finish.accentColor, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 24, height: 24)
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(finish.primaryInk.opacity(0.15))
+                    .frame(width: 68, height: 5)
+                Capsule()
+                    .fill(finish.primaryInk.opacity(0.82))
+                    .frame(width: max(5, 68 * CGFloat(p)), height: 5)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 19. Ambient Skeleton Shimmer
+
+    private func shimmerPreview(elapsedMs: Double) -> some View {
+        let activeMs = max(160.0, recipe.totalCycleMs)
+        let u = max(0, min(1, elapsedMs / activeMs))
+        let p = recipe.evaluate(at: u)
+        let sweepX = CGFloat(-70.0 + p * 180.0)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            shimmerBar(width: 112, height: 8, sweepX: sweepX)
+            shimmerBar(width: 82, height: 6.5, sweepX: sweepX - 10)
+            shimmerBar(width: 96, height: 6.5, sweepX: sweepX - 20)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func shimmerBar(width: CGFloat, height: CGFloat, sweepX: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: height * 0.5, style: .continuous)
+            .fill(finish.primaryInk.opacity(0.12))
+            .frame(width: width, height: height)
+            .overlay(
+                LinearGradient(
+                    colors: [Color.clear, finish.primaryInk.opacity(0.32), Color.clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 44)
+                .offset(x: sweepX)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: height * 0.5, style: .continuous))
+    }
+
     private var miniCardSurface: some View {
         HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -583,6 +966,60 @@ struct MotionRecipeGlyph: View {
                 let thumb = RoundedRectangle(cornerRadius: 2.2).path(in: CGRect(x: 4.2, y: 4.6, width: 7.2, height: 4.8))
                 ctx.stroke(track, with: .color(muted), style: StrokeStyle(lineWidth: 1.05))
                 ctx.fill(thumb, with: .color(ink))
+            case .popover:
+                let trig = Capsule().path(in: CGRect(x: 14, y: 1.5, width: 6, height: 2.4))
+                let menu = RoundedRectangle(cornerRadius: 2).path(in: CGRect(x: 5, y: 5.2, width: 15, height: 7.2))
+                ctx.fill(trig, with: .color(ink))
+                ctx.stroke(menu, with: .color(ink), style: StrokeStyle(lineWidth: 1.15))
+            case .accordion:
+                let top = RoundedRectangle(cornerRadius: 1.5).path(in: CGRect(x: 4, y: 2.0, width: 16, height: 3.8))
+                let bot = RoundedRectangle(cornerRadius: 1.5).path(in: CGRect(x: 4, y: 7.0, width: 16, height: 5.0))
+                ctx.stroke(top, with: .color(ink), style: StrokeStyle(lineWidth: 1.15))
+                ctx.stroke(bot, with: .color(muted), style: StrokeStyle(lineWidth: 1.05))
+            case .morph:
+                let small = RoundedRectangle(cornerRadius: 2).path(in: CGRect(x: 2.5, y: 4.5, width: 6, height: 5))
+                let large = RoundedRectangle(cornerRadius: 2.5).path(in: CGRect(x: 11, y: 2.0, width: 10.5, height: 10))
+                ctx.stroke(small, with: .color(muted), style: StrokeStyle(lineWidth: 1.1))
+                ctx.stroke(large, with: .color(ink), style: StrokeStyle(lineWidth: 1.25))
+            case .number:
+                var p = Path()
+                p.move(to: CGPoint(x: 6.5, y: 10.5)); p.addLine(to: CGPoint(x: 6.5, y: 3.5))
+                p.move(to: CGPoint(x: 4.8, y: 5.0)); p.addLine(to: CGPoint(x: 6.5, y: 3.5))
+                p.move(to: CGPoint(x: 11.5, y: 3.5)); p.addLine(to: CGPoint(x: 18.0, y: 3.5)); p.addLine(to: CGPoint(x: 18.0, y: 7.0)); p.addLine(to: CGPoint(x: 11.5, y: 7.0)); p.addLine(to: CGPoint(x: 11.5, y: 10.5)); p.addLine(to: CGPoint(x: 18.0, y: 10.5))
+                ctx.stroke(p, with: .color(ink), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+            case .icon:
+                var check = Path()
+                check.move(to: CGPoint(x: 6.0, y: 7.5)); check.addLine(to: CGPoint(x: 10.2, y: 11.0)); check.addLine(to: CGPoint(x: 18.0, y: 3.2))
+                ctx.stroke(check, with: .color(ink), style: stroke)
+            case .drawer:
+                let outer = RoundedRectangle(cornerRadius: 2.5).path(in: CGRect(x: 3.5, y: 1.5, width: 17, height: 11))
+                let side = RoundedRectangle(cornerRadius: 1.5).path(in: CGRect(x: 4.2, y: 2.2, width: 6.2, height: 9.6))
+                ctx.stroke(outer, with: .color(muted), style: StrokeStyle(lineWidth: 1.0))
+                ctx.fill(side, with: .color(ink.opacity(0.32)))
+                ctx.stroke(side, with: .color(ink), style: StrokeStyle(lineWidth: 1.15))
+            case .carousel:
+                let left = RoundedRectangle(cornerRadius: 1.2).path(in: CGRect(x: 2.0, y: 3.8, width: 4.2, height: 6.4))
+                let mid = RoundedRectangle(cornerRadius: 1.8).path(in: CGRect(x: 8.2, y: 2.0, width: 7.6, height: 10.0))
+                let right = RoundedRectangle(cornerRadius: 1.2).path(in: CGRect(x: 17.8, y: 3.8, width: 4.2, height: 6.4))
+                ctx.stroke(left, with: .color(muted), style: StrokeStyle(lineWidth: 1.0))
+                ctx.stroke(mid, with: .color(ink), style: StrokeStyle(lineWidth: 1.25))
+                ctx.stroke(right, with: .color(muted), style: StrokeStyle(lineWidth: 1.0))
+            case .toggle:
+                let track = Capsule().path(in: CGRect(x: 4.0, y: 3.2, width: 16, height: 7.6))
+                let knob = Circle().path(in: CGRect(x: 13.4, y: 4.5, width: 5.0, height: 5.0))
+                ctx.stroke(track, with: .color(muted), style: StrokeStyle(lineWidth: 1.15))
+                ctx.fill(knob, with: .color(ink))
+            case .progress:
+                let ring = Path(ellipseIn: CGRect(x: 6.5, y: 1.5, width: 11, height: 11))
+                ctx.stroke(ring, with: .color(muted), style: StrokeStyle(lineWidth: 1.2))
+                var arc = Path()
+                arc.addArc(center: CGPoint(x: 12, y: 7), radius: 5.5, startAngle: .degrees(-90), endAngle: .degrees(140), clockwise: false)
+                ctx.stroke(arc, with: .color(ink), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            case .shimmer:
+                var p1 = Path(); p1.move(to: CGPoint(x: 3, y: 4.5)); p1.addLine(to: CGPoint(x: 21, y: 4.5))
+                var p2 = Path(); p2.move(to: CGPoint(x: 3, y: 9.5)); p2.addLine(to: CGPoint(x: 16, y: 9.5))
+                ctx.stroke(p1, with: .color(ink), style: stroke)
+                ctx.stroke(p2, with: .color(muted), style: stroke)
             }
         }
     }
@@ -738,13 +1175,93 @@ public final class MotionRecipeEditorModel: ObservableObject {
             durationMs = 240
             fromScale = 1.0
             clippedMask = false
+        case .popover:
+            role = .entrance
+            staggerMs = 0
+            offsetPx = 6
+            direction = .down
+            durationMs = 240
+            fromScale = 0.88
+            clippedMask = false
+        case .accordion:
+            role = .transition
+            staggerMs = 0
+            offsetPx = 0
+            direction = .down
+            durationMs = 280
+            fromScale = 1.0
+            clippedMask = true
+        case .morph:
+            role = .transition
+            staggerMs = 0
+            offsetPx = 0
+            direction = .none
+            durationMs = 360
+            fromScale = 1.0
+            clippedMask = true
+        case .number:
+            role = .transition
+            staggerMs = 0
+            offsetPx = 0
+            direction = .up
+            durationMs = 460
+            fromScale = 1.0
+            clippedMask = true
+        case .icon:
+            role = .transition
+            staggerMs = 0
+            offsetPx = 0
+            direction = .none
+            durationMs = 260
+            fromScale = 0.6
+            clippedMask = false
+        case .drawer:
+            role = .entrance
+            staggerMs = 0
+            offsetPx = 38
+            direction = .right
+            durationMs = 340
+            fromScale = 1.0
+            clippedMask = true
+        case .carousel:
+            role = .transition
+            staggerMs = 0
+            offsetPx = 24
+            direction = .left
+            durationMs = 380
+            fromScale = 0.92
+            clippedMask = true
+        case .toggle:
+            role = .transition
+            staggerMs = 0
+            offsetPx = 0
+            direction = .right
+            durationMs = 220
+            fromScale = 1.0
+            clippedMask = false
+        case .progress:
+            role = .transition
+            staggerMs = 0
+            offsetPx = 0
+            direction = .right
+            durationMs = 620
+            fromScale = 1.0
+            clippedMask = false
+        case .shimmer:
+            role = .ambient
+            staggerMs = 0
+            offsetPx = 0
+            direction = .right
+            durationMs = 1100
+            fromScale = 1.0
+            clippedMask = true
         }
     }
 
     public func makeRecipe() -> MotionRecipe {
         let isExit = (role == .exit)
         let isEmphasis = (role == .emphasis)
-        let isTransition = (role == .transition)
+        let isTransition = (role == .transition || role == .ambient)
         let staggerSpec: StaggerSpec? = (subject.supportsStagger && staggerMs > 0)
             ? StaggerSpec(stepMs: staggerMs, maxTotalDelayMs: max(staggerMs, maxTotalDelayMs))
             : nil
@@ -800,7 +1317,7 @@ struct MotionRecipeEditorView: View {
                     }
                     .menuStyle(.borderlessButton)
                 }
-                .frame(width: 96, height: 26)
+                .frame(width: 86, height: 26)
 
                 HStack(spacing: 0) {
                     ForEach(MotionRole.allCases, id: \.self) { r in
@@ -809,9 +1326,9 @@ struct MotionRecipeEditorView: View {
                             model.role = r
                         } label: {
                             Text(r.label)
-                                .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
                                 .foregroundStyle(selected ? finish.primaryInk : finish.secondaryInk)
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, 6)
                                 .frame(height: 20)
                                 .background {
                                     if selected {

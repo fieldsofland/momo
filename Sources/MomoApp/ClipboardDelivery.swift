@@ -95,6 +95,16 @@ struct RichClipboardPayload {
         case .toast: d = "M 2 1.5 H 12 V 8.5 H 2 Z M 4.5 3.3 H 9.5"
         case .button: d = "M 2.5 2.5 H 11.5 V 7.5 H 2.5 Z M 5 5 H 9"
         case .tabs: d = "M 1.5 2.5 H 12.5 V 7.5 H 1.5 Z M 2.8 3.8 H 6.5 V 6.2 H 2.8 Z"
+        case .popover: d = "M 8.5 1.5 H 12 V 3 H 8.5 Z M 3.5 4.2 H 12 V 9 H 3.5 Z"
+        case .accordion: d = "M 2 2 H 12 V 4.5 H 2 Z M 2 5.5 H 12 V 8.8 H 2 Z"
+        case .morph: d = "M 2 3.5 H 5.5 V 6.5 H 2 Z M 7.5 1.8 H 12.5 V 8.2 H 7.5 Z"
+        case .number: d = "M 3 7.5 V 2.5 L 2 3.5 M 7 2.5 H 11 V 5 H 7 V 7.5 H 11"
+        case .icon: d = "M 3 5.2 L 5.8 7.8 L 11 2.4"
+        case .drawer: d = "M 2 1.5 H 12 V 8.5 H 2 Z M 2 1.5 H 5.8 V 8.5 H 2 Z"
+        case .carousel: d = "M 1.2 3 H 3.5 V 7 H 1.2 Z M 4.8 2 H 9.2 V 8 H 4.8 Z M 10.5 3 H 12.8 V 7 H 10.5 Z"
+        case .toggle: d = "M 2 2.5 H 12 V 7.5 H 2 Z M 8.8 5 A 1.5 1.5 0 1 0 8.8 4.99"
+        case .progress: d = "M 2 5 H 12 M 2 5 H 8.5"
+        case .shimmer: d = "M 2 3.5 H 12 M 2 6.8 H 9.5"
         }
         return ##"<svg width="14" height="10" viewBox="0 0 14 10" fill="none" style="flex-shrink:0;"><path d="\##(d)" stroke="#1e2024" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
     }

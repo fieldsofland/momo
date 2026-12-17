@@ -419,23 +419,44 @@ public enum UISnapshotHarness {
             state.forcedRecipePreviewPhase = 0.55
         }
 
-        // 23-31. Predetermined Animatable Element Specimens (9 clean programmatic previews)
-        let subjectSamples: [(MotionSubject, String, Double)] = [
-            (.list, "rcp_row_stagger", 0.52),
-            (.text, "rcp_text_mask", 0.50),
-            (.card, "rcp_slide_entrance", 0.55),
-            (.grid, "rcp_grid_stagger", 0.52),
-            (.sheet, "rcp_sheet_rise", 0.58),
-            (.modal, "rcp_modal_pop", 0.65),
-            (.toast, "rcp_toast_drop", 0.62),
-            (.button, "rcp_button_press", 0.72),
-            (.tabs, "rcp_tab_slide", 0.52)
+        // 23-41. Predetermined Animatable Element Specimens (all 19 clean programmatic previews)
+        let subjectSamples: [(MotionSubject, String?, MotionRole, MotionRecipeDirection, Double)] = [
+            (.list, "rcp_row_stagger", .entrance, .up, 0.52),
+            (.text, "rcp_text_mask", .entrance, .up, 0.50),
+            (.card, "rcp_slide_entrance", .entrance, .up, 0.55),
+            (.grid, "rcp_grid_stagger", .entrance, .up, 0.52),
+            (.sheet, "rcp_sheet_rise", .entrance, .up, 0.58),
+            (.modal, "rcp_modal_pop", .entrance, .none, 0.65),
+            (.toast, "rcp_toast_drop", .entrance, .down, 0.62),
+            (.button, "rcp_button_press", .emphasis, .none, 0.72),
+            (.tabs, "rcp_tab_slide", .transition, .right, 0.52),
+            (.popover, nil, .entrance, .down, 0.72),
+            (.accordion, nil, .transition, .down, 0.74),
+            (.morph, nil, .transition, .none, 0.68),
+            (.number, nil, .transition, .up, 0.62),
+            (.icon, nil, .transition, .none, 0.78),
+            (.drawer, nil, .entrance, .right, 0.68),
+            (.carousel, nil, .transition, .left, 0.55),
+            (.toggle, nil, .transition, .right, 0.76),
+            (.progress, nil, .transition, .right, 0.68),
+            (.shimmer, nil, .ambient, .right, 0.48)
         ]
         for (idx, item) in subjectSamples.enumerated() {
-            let (subject, recipeId, phase) = item
+            let (subject, recipeId, role, dir, phase) = item
             let num = 23 + idx
-            let recipe = RecipeStore.defaultStarterRecipes.first(where: { $0.id == recipeId })
-                ?? MotionRecipe(id: "preview_\(subject.rawValue)", name: subject.label, subject: subject)
+            let recipe = recipeId.flatMap { rid in RecipeStore.defaultStarterRecipes.first(where: { $0.id == rid }) }
+                ?? MotionRecipe(
+                    id: "preview_\(subject.rawValue)",
+                    name: subject.label,
+                    subject: subject,
+                    role: role,
+                    direction: dir,
+                    durationMs: subject == .shimmer ? 1100 : 340,
+                    offsetPx: subject == .drawer ? 38 : 14,
+                    fromOpacity: role == .entrance ? 0 : 1,
+                    toOpacity: 1,
+                    clippedMask: subject == .accordion || subject == .drawer || subject == .shimmer
+                )
             let stageW: CGFloat = 220
             let stageH: CGFloat = 104
             let preview = ZStack {

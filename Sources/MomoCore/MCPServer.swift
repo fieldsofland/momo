@@ -339,8 +339,8 @@ public final class MCPServer: @unchecked Sendable {
             "promptReference": recipe.promptReference,
             "principles": [
                 "preserveLayout": true,
-                "transformOnly": true,
-                "repeat": recipe.role == .emphasis ? "perInteraction" : "oncePerPresentation",
+                "transformOnly": recipe.subject != .accordion && recipe.subject != .morph,
+                "repeat": recipe.role == .ambient ? "continuous" : (recipe.role == .emphasis ? "perInteraction" : "oncePerPresentation"),
                 "reducedMotion": "instantFinalState"
             ]
         ]
@@ -378,10 +378,19 @@ public final class MCPServer: @unchecked Sendable {
         } ?? legacyKind?.defaultSubject ?? .card
         let role = (args["role"] as? String).flatMap { raw in
             MotionRole(rawValue: raw.lowercased())
-        } ?? legacyKind?.defaultRole ?? (subject == .button ? .emphasis : (subject == .tabs ? .transition : .entrance))
+        } ?? legacyKind?.defaultRole ?? {
+            switch subject {
+            case .button: return .emphasis
+            case .tabs, .toggle, .icon, .morph, .accordion, .number, .progress, .carousel: return .transition
+            case .shimmer: return .ambient
+            default: return .entrance
+            }
+        }()
 
-        let defaultDir: String = (subject == .modal || subject == .button) ? "none"
-            : (role == .exit || subject == .toast ? "down" : (subject == .tabs ? "right" : "up"))
+        let defaultDir: String = (subject == .modal || subject == .button || subject == .morph || subject == .icon || subject == .toggle || subject == .progress || subject == .shimmer) ? "none"
+            : (role == .exit || subject == .toast || subject == .popover || subject == .accordion ? "down"
+               : (subject == .tabs || subject == .drawer ? "right"
+                  : (subject == .carousel ? "left" : "up")))
         let dirStr = (args["direction"] as? String ?? defaultDir).lowercased()
         let direction = MotionRecipeDirection(rawValue: dirStr) ?? .up
 
@@ -626,7 +635,7 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "list_recipes",
-                "description": "List saved universal motion recipes (momo.motion/v1) bound to Momo's 9 predetermined animatable elements (list, text, card, grid, sheet, modal, toast, button, tabs).",
+                "description": "List saved universal motion recipes (momo.motion/v1) bound to Momo's 19 predetermined animatable elements.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [String: Any]()
@@ -634,14 +643,14 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "add_recipe",
-                "description": "Add or update a universal motion principle bound to one of Momo's 9 predetermined animatable elements (list, text, card, grid, sheet, modal, toast, button, tabs) so it always renders a clean live preview. Stagger timing is count-agnostic and scales cleanly across 2 to 100+ items via stepMs and maxTotalDelayMs.",
+                "description": "Add or update a universal motion principle bound to one of Momo's 19 predetermined animatable elements so it always renders a clean live preview. Stagger timing is count-agnostic and scales cleanly across 2 to 100+ items via stepMs and maxTotalDelayMs.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "name": ["type": "string", "description": "Motion recipe name in Title Case, e.g. \"Row Stagger\"."],
                         "id": ["type": "string", "description": "Optional id to update an existing recipe."],
-                        "subject": ["type": "string", "enum": ["list", "text", "card", "grid", "sheet", "modal", "toast", "button", "tabs"], "description": "Predetermined UI element specimen shown in the preview."],
-                        "role": ["type": "string", "enum": ["entrance", "exit", "emphasis", "transition"], "description": "Behavioral role of the motion."],
+                        "subject": ["type": "string", "enum": ["list", "text", "card", "grid", "sheet", "modal", "toast", "button", "tabs", "popover", "accordion", "morph", "number", "icon", "drawer", "carousel", "toggle", "progress", "shimmer"], "description": "Predetermined UI element specimen shown in the preview."],
+                        "role": ["type": "string", "enum": ["entrance", "exit", "emphasis", "transition", "ambient"], "description": "Behavioral role of the motion."],
                         "direction": ["type": "string", "enum": ["up", "down", "left", "right", "none"]],
                         "curveName": ["type": "string", "description": "Saved curve preset name (e.g. \"Dease 2\", \"Fast Slow Fast\")."],
                         "cubicBezier": ["type": "string", "description": "Optional explicit cubic-bezier(...) override."],

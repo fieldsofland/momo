@@ -12,6 +12,16 @@ public enum MotionSubject: String, Codable, Sendable, CaseIterable {
     case toast
     case button
     case tabs
+    case popover
+    case accordion
+    case morph
+    case number
+    case icon
+    case drawer
+    case carousel
+    case toggle
+    case progress
+    case shimmer
 
     public var label: String {
         switch self {
@@ -24,14 +34,24 @@ public enum MotionSubject: String, Codable, Sendable, CaseIterable {
         case .toast: return "Toast"
         case .button: return "Button"
         case .tabs: return "Tabs"
+        case .popover: return "Popover"
+        case .accordion: return "Accordion"
+        case .morph: return "Morph"
+        case .number: return "Number"
+        case .icon: return "Icon Swap"
+        case .drawer: return "Drawer"
+        case .carousel: return "Carousel"
+        case .toggle: return "Toggle"
+        case .progress: return "Progress"
+        case .shimmer: return "Shimmer"
         }
     }
 
     /// True when this element naturally contains a dynamic number of children (2, 4, 6, 10, or 100).
     public var supportsStagger: Bool {
         switch self {
-        case .list, .text, .grid: return true
-        case .card, .sheet, .modal, .toast, .button, .tabs: return false
+        case .list, .text, .grid, .carousel: return true
+        default: return false
         }
     }
 }
@@ -42,6 +62,7 @@ public enum MotionRole: String, Codable, Sendable, CaseIterable {
     case exit
     case emphasis
     case transition
+    case ambient
 
     public var label: String {
         switch self {
@@ -49,6 +70,7 @@ public enum MotionRole: String, Codable, Sendable, CaseIterable {
         case .exit: return "Exit"
         case .emphasis: return "Tap"
         case .transition: return "Switch"
+        case .ambient: return "Loop"
         }
     }
 }
@@ -416,7 +438,8 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
         case .list: return 4
         case .text: return 3
         case .grid: return 6
-        case .card, .sheet, .modal, .toast, .button, .tabs: return 1
+        case .carousel: return 3
+        default: return 1
         }
     }
 
@@ -517,8 +540,8 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
             ],
             "principles": [
                 "preserveLayout": true,
-                "transformOnly": true,
-                "repeat": role == .emphasis ? "perInteraction" : "oncePerPresentation",
+                "transformOnly": subject != .accordion && subject != .morph,
+                "repeat": role == .ambient ? "continuous" : (role == .emphasis ? "perInteraction" : "oncePerPresentation"),
                 "reducedMotion": "instantFinalState"
             ]
         ]

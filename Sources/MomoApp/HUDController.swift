@@ -117,6 +117,7 @@ public final class HUDController: NSObject {
     private var editorCancellable: AnyCancellable?
     private var accessCheckTimer: Timer?
     private var screenFollowTimer: Timer?
+    private var hotkeyRecoveryWork: DispatchWorkItem?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var lastTrackedScreenNumber: NSNumber?
     private var lastTrackedVisibleFrame: CGRect = .zero
@@ -201,23 +202,22 @@ public final class HUDController: NSObject {
         setupScreenFollowing()
         state.startHardwareCapture()
 
-        if !hotkeyGuard.start() {
-            accessCheckTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.state.refreshAccessibilityStatus()
-                    if self.state.isAccessibilityGranted {
-                        _ = self.hotkeyGuard.start()
-                        self.accessCheckTimer?.invalidate()
-                        self.accessCheckTimer = nil
-                    }
-                }
+        _ = hotkeyGuard.start()
+        // Continuous lightweight watchdog: picks up newly granted Accessibility AND self-heals
+        // any CGEventTap disabled or invalidated by WindowServer across display/dock changes.
+        accessCheckTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.state.refreshAccessibilityStatus()
+                _ = self.hotkeyGuard.ensureHealthy()
             }
         }
     }
 
     public func close() {
         springSnapper.stop()
+        hotkeyRecoveryWork?.cancel()
+        hotkeyRecoveryWork = nil
         accessCheckTimer?.invalidate()
         accessCheckTimer = nil
         screenFollowTimer?.invalidate()
@@ -359,6 +359,23 @@ public final class HUDController: NSObject {
             NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.followActiveScreenIfNeeded(forceImmediate: true)
+                    self?.scheduleHotkeyRecovery(reason: "screenParametersChanged")
+                }
+            }
+        )
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.followActiveScreenIfNeeded(forceImmediate: true)
+                    self?.scheduleHotkeyRecovery(reason: "systemWake")
+                }
+            }
+        )
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.followActiveScreenIfNeeded(forceImmediate: true)
+                    self?.scheduleHotkeyRecovery(reason: "screensWake")
                 }
             }
         )
@@ -369,6 +386,20 @@ public final class HUDController: NSObject {
                 self?.followActiveScreenIfNeeded(forceImmediate: false)
             }
         }
+    }
+
+    private func scheduleHotkeyRecovery(reason: String) {
+        hotkeyRecoveryWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.state.refreshAccessibilityStatus()
+                self.hotkeyGuard.recoverAfterSystemChange(reason: reason)
+            }
+        }
+        hotkeyRecoveryWork = work
+        // Wait 0.45s for multi-monitor Thunderbolt/DisplayPort EDID handshake to settle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
     }
 
     private func screenNumber(for screen: NSScreen?) -> NSNumber? {

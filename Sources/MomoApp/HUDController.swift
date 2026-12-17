@@ -104,11 +104,14 @@ public final class HUDController: NSObject {
 
     private var panel: FloatingHUDPanel?
     private var hostingView: PassthroughHostingView<HUDRootView>?
+    private enum SwipeAxis { case undecided, horizontal, vertical }
     private var localKeyMonitor: Any?
     private var localScrollMonitor: Any?
+    private var swipeAxis: SwipeAxis = .undecided
+    private var swipeStartProgress: Double = 0
     private var swipeAccumX: CGFloat = 0
     private var swipeAccumY: CGFloat = 0
-    private var swipeTriggeredForGesture = false
+    private var swipeVelocityPagesPerSec: Double = 0
     private var lastSwipeEventTime: TimeInterval = 0
     private var stateCancellable: AnyCancellable?
     private var editorCancellable: AnyCancellable?
@@ -602,7 +605,8 @@ public final class HUDController: NSObject {
         return false
     }
 
-    /// Handle two-finger horizontal trackpad swipes across the Curves <-> Motion drawer before NSScrollView eats them.
+    /// Gesture-driven 1:1 interactive horizontal paging between Curves (0.0) and Motion (1.0).
+    /// Tracks finger delta live with rubber-band edge resistance and velocity-projected snap on finger lift.
     private func handleMenuSwipeEvent(_ event: NSEvent) -> Bool {
         guard state.phase == .menu,
               let panel,
@@ -613,9 +617,7 @@ public final class HUDController: NSObject {
         if event.type == .swipe {
             if abs(event.deltaX) > abs(event.deltaY), abs(event.deltaX) > 0 {
                 let target: MenuPage = event.deltaX < 0 ? .motions : .curves
-                withAnimation(MotionCurves.morphSpring) {
-                    state.setMenuPage(target)
-                }
+                state.finishInteractiveMenuSwipe(to: target, duration: 0.24)
                 return true
             }
             return false
@@ -623,55 +625,103 @@ public final class HUDController: NSObject {
 
         guard event.type == .scrollWheel else { return false }
 
+        let pageWidth: Double = 258.0
         let now = ProcessInfo.processInfo.systemUptime
         let isStart = event.phase == .began || event.phase == .mayBegin
         let isEnd = event.phase == .ended || event.phase == .cancelled
 
-        if isStart || (event.phase == [] && event.momentumPhase == [] && now - lastSwipeEventTime > 0.28) {
+        if isStart {
+            swipeAxis = .undecided
+            swipeStartProgress = state.menuPageProgress
             swipeAccumX = 0
             swipeAccumY = 0
-            swipeTriggeredForGesture = false
+            swipeVelocityPagesPerSec = 0
+            lastSwipeEventTime = now
+            return false
         }
-        lastSwipeEventTime = now
 
         if isEnd {
-            let consumed = swipeTriggeredForGesture
+            let wasHorizontal = (swipeAxis == .horizontal)
+            let velocity = swipeVelocityPagesPerSec
+            swipeAxis = .undecided
             swipeAccumX = 0
             swipeAccumY = 0
-            swipeTriggeredForGesture = false
-            return consumed
+            swipeVelocityPagesPerSec = 0
+            if wasHorizontal {
+                // Velocity-projected settle (like native macOS/iOS paging)
+                let projected = state.menuPageProgress + velocity * 0.14
+                let target: MenuPage = projected >= 0.5 ? .motions : .curves
+                let remaining = abs((target == .motions ? 1.0 : 0.0) - state.menuPageProgress)
+                let settleDuration = max(0.14, min(0.28, 0.14 + remaining * 0.14))
+                state.finishInteractiveMenuSwipe(to: target, duration: settleDuration)
+                return true
+            }
+            return false
         }
 
-        // Ignore trailing inertia after a swipe already flipped pages
+        // Ignore macOS scroll inertia after a horizontal swipe settles; let vertical scroll inertia flow natively.
         if event.momentumPhase != [] {
-            return swipeTriggeredForGesture
+            return swipeAxis == .horizontal || state.isSwipingMenuPage
         }
+
+        // Handle discrete horizontal scroll devices without trackpad gesture phases.
+        if event.phase == [] {
+            if now - lastSwipeEventTime > 0.28 {
+                swipeAxis = .undecided
+                swipeStartProgress = state.menuPageProgress
+                swipeAccumX = 0
+                swipeAccumY = 0
+            }
+            lastSwipeEventTime = now
+            let dx = event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.deltaX * 14.0
+            let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.deltaY * 14.0
+            guard abs(dx) > abs(dy) * 1.25, abs(dx) >= 2.0 else { return false }
+            let target: MenuPage = dx < 0 ? .motions : .curves
+            state.finishInteractiveMenuSwipe(to: target, duration: 0.24)
+            return true
+        }
+
+        let dt = max(0.004, min(0.08, now - lastSwipeEventTime))
+        lastSwipeEventTime = now
 
         let dx = event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.deltaX * 10.0
         let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.deltaY * 10.0
         swipeAccumX += dx
         swipeAccumY += dy
 
-        if swipeTriggeredForGesture {
-            return true
-        }
-
-        if abs(swipeAccumX) >= 18.0 && abs(swipeAccumX) > abs(swipeAccumY) * 1.15 {
-            swipeTriggeredForGesture = true
-            // AppKit scrollingDeltaX already accounts for the user's macOS Natural Scrolling preference:
-            // negative deltaX shifts content left (revealing the right-hand Motion page), positive returns to Curves.
-            let target: MenuPage = swipeAccumX < 0 ? .motions : .curves
-            withAnimation(MotionCurves.morphSpring) {
-                state.setMenuPage(target)
+        if swipeAxis == .undecided {
+            let travel = hypot(swipeAccumX, swipeAccumY)
+            if travel < 3.5 {
+                return false
             }
-            return true
+            if abs(swipeAccumX) > abs(swipeAccumY) * 1.15 {
+                swipeAxis = .horizontal
+            } else {
+                swipeAxis = .vertical
+                return false
+            }
         }
 
-        // Suppress tiny horizontal jitter while a mostly-horizontal gesture is building up
-        if abs(dx) > abs(dy) * 1.6 && abs(dx) >= 2.0 {
-            return true
+        guard swipeAxis == .horizontal else {
+            return false
         }
-        return false
+
+        // 1:1 finger tracking with tactile rubber-band resistance past the left/right page edges
+        let rawProgress = swipeStartProgress - Double(swipeAccumX) / pageWidth
+        let rubberProgress: Double
+        if rawProgress < 0 {
+            rubberProgress = rawProgress / (1.0 + abs(rawProgress) * 4.5)
+        } else if rawProgress > 1 {
+            let over = rawProgress - 1.0
+            rubberProgress = 1.0 + over / (1.0 + over * 4.5)
+        } else {
+            rubberProgress = rawProgress
+        }
+
+        let instVelocity = -(Double(dx) / pageWidth) / dt
+        swipeVelocityPagesPerSec = swipeVelocityPagesPerSec * 0.35 + instVelocity * 0.65
+        state.updateInteractiveMenuSwipe(progress: rubberProgress)
+        return true
     }
 
     private func handleLocalKey(_ event: NSEvent) -> Bool {
@@ -683,11 +733,11 @@ public final class HUDController: NSObject {
         }
         if state.phase == .menu {
             if event.keyCode == 123 { // Left arrow -> Curves
-                withAnimation(MotionCurves.morphSpring) { state.setMenuPage(.curves) }
+                state.finishInteractiveMenuSwipe(to: .curves, duration: 0.24)
                 return true
             }
-            if event.keyCode == 124 { // Right arrow -> Motions
-                withAnimation(MotionCurves.morphSpring) { state.setMenuPage(.motions) }
+            if event.keyCode == 124 { // Right arrow -> Motion
+                state.finishInteractiveMenuSwipe(to: .motions, duration: 0.24)
                 return true
             }
         }

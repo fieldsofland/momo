@@ -8,7 +8,6 @@ public struct HUDRootView: View {
     @ObservedObject var state: MomoState
     public let panelSize: CGSize
     public let shadowInset: CGFloat
-    @Namespace private var menuPageNamespace
 
     public init(state: MomoState, panelSize: CGSize, shadowInset: CGFloat) {
         self.state = state
@@ -68,7 +67,6 @@ public struct HUDRootView: View {
             )
             .padding(shadowInset)
             .animation(MotionCurves.morphSpring, value: state.phase)
-            .animation(MotionCurves.morphSpring, value: state.menuPage)
             .animation(MotionCurves.hoverSpring, value: state.isHoveringPill)
             .onHover { hovering in
                 if state.phase == .standby {
@@ -243,32 +241,32 @@ public struct HUDRootView: View {
     // MARK: - 3. Unified Divider-Free Paged Drawer (Curves <-> Motions via Two-Finger Swipe)
 
     private func presetsMenuContent(finish: MacBookFinish) -> some View {
-        VStack(spacing: 0) {
-            // Header inside chassis rim: recessed Curves / Motions segmented control + actions
+        let clampedProgress = max(0.0, min(1.0, state.menuPageProgress))
+        let tabWidth: CGFloat = 52
+
+        return VStack(spacing: 0) {
+            // Header inside chassis rim: continuous gesture-tracked Curves / Motion segmented control + actions
             HStack(spacing: 5) {
-                HStack(spacing: 0) {
-                    ForEach(MenuPage.allCases, id: \.self) { page in
-                        let selected = state.menuPage == page
-                        Button {
-                            withAnimation(MotionCurves.morphSpring) {
-                                state.setMenuPage(page)
+                ZStack(alignment: .leading) {
+                    KeycapFace(finish: finish, cornerRadius: 5.5)
+                        .frame(width: tabWidth, height: 20)
+                        .offset(x: CGFloat(clampedProgress) * tabWidth)
+
+                    HStack(spacing: 0) {
+                        ForEach(MenuPage.allCases, id: \.self) { page in
+                            let selected = state.menuPage == page
+                            Button {
+                                state.finishInteractiveMenuSwipe(to: page, duration: 0.24)
+                            } label: {
+                                Text(page.rawValue)
+                                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? finish.primaryInk : finish.secondaryInk)
+                                    .frame(width: tabWidth, height: 20)
+                                    .contentShape(Rectangle())
                             }
-                        } label: {
-                            Text(page.rawValue)
-                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? finish.primaryInk : finish.secondaryInk)
-                                .padding(.horizontal, 8)
-                                .frame(height: 20)
-                                .background {
-                                    if selected {
-                                        KeycapFace(finish: finish, cornerRadius: 5.5)
-                                            .matchedGeometryEffect(id: "menuPageTab", in: menuPageNamespace)
-                                    }
-                                }
-                                .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
                 .padding(2)
@@ -317,24 +315,18 @@ public struct HUDRootView: View {
             .padding(.top, 9)
             .padding(.bottom, 7)
 
-            // Recessed etched-glass tray identical to the trackpad surface — slides smoothly between Curves & Motion
+            // Recessed etched-glass tray: continuous 1:1 gesture-controlled horizontal pager between Curves & Motion
             ZStack {
                 EtchedGlassSurface(finish: finish, cornerRadius: 12)
 
-                if state.menuPage == .curves {
-                    curvesPageTray(finish: finish)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .leading).combined(with: .opacity),
-                            removal: .move(edge: .leading).combined(with: .opacity)
-                        ))
-                } else {
-                    motionsPageTray(finish: finish)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .trailing).combined(with: .opacity),
-                            removal: .move(edge: .trailing).combined(with: .opacity)
-                        ))
+                GeometryReader { geo in
+                    HStack(spacing: 0) {
+                        curvesPageTray(finish: finish)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                        motionsPageTray(finish: finish)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    }
+                    .offset(x: -CGFloat(state.menuPageProgress) * geo.size.width)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -358,24 +350,21 @@ public struct HUDRootView: View {
                     .foregroundStyle(finish.accentColor)
                 }
 
-                // Two-finger swipe / click page indicator dots anchored cleanly at bottom right
+                // Continuous gesture-tracked pagination dots anchored cleanly at bottom right
                 HStack(spacing: 5) {
-                    ForEach(MenuPage.allCases, id: \.self) { page in
-                        let active = state.menuPage == page
+                    ForEach(Array(MenuPage.allCases.enumerated()), id: \.element) { idx, page in
+                        let weight = idx == 0 ? (1.0 - clampedProgress) : clampedProgress
                         Button {
-                            withAnimation(MotionCurves.morphSpring) {
-                                state.setMenuPage(page)
-                            }
+                            state.finishInteractiveMenuSwipe(to: page, duration: 0.24)
                         } label: {
                             Capsule()
-                                .fill(active ? finish.primaryInk.opacity(0.82) : finish.secondaryInk.opacity(0.32))
-                                .frame(width: active ? 11 : 4.5, height: 4.5)
+                                .fill(finish.primaryInk.opacity(0.28 + weight * 0.54))
+                                .frame(width: 4.5 + CGFloat(weight) * 6.5, height: 4.5)
                         }
                         .buttonStyle(.plain)
                         .help(page.rawValue)
                     }
                 }
-                .animation(MotionCurves.hoverSpring, value: state.menuPage)
             }
             .frame(height: 30)
             .padding(.horizontal, 13)

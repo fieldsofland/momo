@@ -81,7 +81,16 @@ public final class MomoState: ObservableObject {
 
     // Latest analysis, presets & motion recipes
     @Published public var lastTake: RecordedTake? = nil
-    @Published public var menuPage: MenuPage = .curves
+    @Published public var menuPage: MenuPage = .curves {
+        didSet {
+            if !isSwipingMenuPage {
+                menuPageProgress = menuPage == .motions ? 1.0 : 0.0
+            }
+        }
+    }
+    /// Continuous 0...1 gesture-driven page position (0 = Curves, 1 = Motion; allows slight rubber-banding outside [0, 1]).
+    @Published public var menuPageProgress: Double = 0.0
+    @Published public var isSwipingMenuPage: Bool = false
     @Published public var presets: [MotionPreset]
     @Published public var activePresetId: String? = nil
     @Published public var hoveredPresetId: String? = nil
@@ -253,10 +262,36 @@ public final class MomoState: ObservableObject {
     }
 
     public func setMenuPage(_ page: MenuPage) {
-        guard menuPage != page else { return }
-        hoveredPresetId = nil
-        setHoveredRecipe(nil)
-        menuPage = page
+        isSwipingMenuPage = false
+        let target = page == .motions ? 1.0 : 0.0
+        if menuPage != page {
+            hoveredPresetId = nil
+            setHoveredRecipe(nil)
+            menuPage = page
+        }
+        menuPageProgress = target
+    }
+
+    public func updateInteractiveMenuSwipe(progress: Double) {
+        if !isSwipingMenuPage {
+            isSwipingMenuPage = true
+            hoveredPresetId = nil
+            setHoveredRecipe(nil)
+        }
+        menuPageProgress = progress
+        let nearest: MenuPage = progress >= 0.5 ? .motions : .curves
+        if menuPage != nearest {
+            menuPage = nearest
+        }
+    }
+
+    public func finishInteractiveMenuSwipe(to page: MenuPage, duration: Double = 0.24) {
+        isSwipingMenuPage = false
+        let target = page == .motions ? 1.0 : 0.0
+        withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)) {
+            menuPage = page
+            menuPageProgress = target
+        }
     }
 
     /// Hover-intent debounce so skimming quickly across Motion rows never triggers janky preview restarts.

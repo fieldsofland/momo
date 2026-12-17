@@ -32,12 +32,47 @@ struct MotionRecipePreviewStage: View {
                 } else if isAnimating {
                     TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
                         let activeMs = max(160.0, recipe.totalCycleMs)
-                        let holdMs = 560.0
-                        let periodMs = activeMs + holdMs
                         let elapsed = context.date.timeIntervalSince(startDate) * 1000.0
-                        let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
-                        let animMs = max(0, min(activeMs, modMs))
-                        stageContent(elapsedMs: animMs)
+
+                        if recipe.kind == .exit {
+                            // Resting hold -> graceful exit -> quiet empty pause -> soft fade back in
+                            let restMs = 780.0
+                            let emptyMs = 680.0
+                            let resetFadeMs = 220.0
+                            let periodMs = restMs + activeMs + emptyMs + resetFadeMs
+                            let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
+                            if modMs < restMs {
+                                stageContent(elapsedMs: 0)
+                            } else if modMs < restMs + activeMs {
+                                stageContent(elapsedMs: modMs - restMs)
+                            } else if modMs < restMs + activeMs + emptyMs {
+                                stageContent(elapsedMs: activeMs)
+                                    .opacity(0)
+                            } else {
+                                let u = (modMs - (restMs + activeMs + emptyMs)) / resetFadeMs
+                                let fade = CurveMath.evalCubicBezier(x: u, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
+                                stageContent(elapsedMs: 0)
+                                    .opacity(fade)
+                            }
+                        } else {
+                            // Entrance plays -> calm 1.35s settled pause -> soft 200ms fade out -> 260ms breath -> repeat
+                            let holdMs = 1350.0
+                            let fadeOutMs = 200.0
+                            let breathMs = 260.0
+                            let periodMs = activeMs + holdMs + fadeOutMs + breathMs
+                            let modMs = elapsed.truncatingRemainder(dividingBy: periodMs)
+                            if modMs <= activeMs + holdMs {
+                                stageContent(elapsedMs: min(activeMs, modMs))
+                            } else if modMs <= activeMs + holdMs + fadeOutMs {
+                                let u = (modMs - (activeMs + holdMs)) / fadeOutMs
+                                let fade = 1.0 - CurveMath.evalCubicBezier(x: u, x1: 0.4, y1: 0.0, x2: 1.0, y2: 1.0)
+                                stageContent(elapsedMs: activeMs)
+                                    .opacity(max(0, fade))
+                            } else {
+                                stageContent(elapsedMs: 0)
+                                    .opacity(0)
+                            }
+                        }
                     }
                 } else {
                     // Resting calm state: show final settled composition

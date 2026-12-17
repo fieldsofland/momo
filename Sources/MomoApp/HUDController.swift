@@ -16,8 +16,6 @@ final class FloatingHUDPanel: NSPanel {
 final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
     var visibleRectProvider: (() -> CGRect)?
     var canStartWindowDrag: (() -> Bool)?
-    var canHandleHorizontalSwipe: (() -> Bool)?
-    var onHorizontalSwipe: ((Int) -> Void)?
     var onDragMoved: ((CGPoint) -> Void)?
     var onDragEnded: ((CGPoint) -> Void)?
 
@@ -27,9 +25,6 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
     private var lastMouseScreen: CGPoint = .zero
     private var lastMouseTime: TimeInterval = 0
     private var dragVelocity: CGPoint = .zero
-    private var swipeAccumX: CGFloat = 0
-    private var swipeAccumY: CGFloat = 0
-    private var swipeTriggeredForGesture = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let visibleRect = visibleRectProvider?() else {
@@ -92,40 +87,6 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
         }
         super.mouseUp(with: event)
     }
-
-    override func scrollWheel(with event: NSEvent) {
-        if canHandleHorizontalSwipe?() == true, event.hasPreciseScrollingDeltas {
-            if event.phase == .began || event.phase == .mayBegin {
-                swipeAccumX = 0
-                swipeAccumY = 0
-                swipeTriggeredForGesture = false
-            }
-            if event.momentumPhase == [] && (event.phase == .began || event.phase == .changed) {
-                swipeAccumX += event.scrollingDeltaX
-                swipeAccumY += event.scrollingDeltaY
-                if !swipeTriggeredForGesture,
-                   abs(swipeAccumX) >= 26,
-                   abs(swipeAccumX) > abs(swipeAccumY) * 1.35 {
-                    swipeTriggeredForGesture = true
-                    // Natural scrolling: fingers sweeping left gives negative deltaX -> advance to right page (+1)
-                    let dir = event.isDirectionInvertedFromDevice
-                        ? (swipeAccumX < 0 ? 1 : -1)
-                        : (swipeAccumX > 0 ? 1 : -1)
-                    onHorizontalSwipe?(dir)
-                    return
-                }
-            }
-            if event.phase == .ended || event.phase == .cancelled {
-                swipeAccumX = 0
-                swipeAccumY = 0
-                swipeTriggeredForGesture = false
-            }
-            if swipeTriggeredForGesture {
-                return
-            }
-        }
-        super.scrollWheel(with: event)
-    }
 }
 
 /// Manages the fixed transparent 120Hz morph panel, edge-snapping spring physics,
@@ -144,6 +105,11 @@ public final class HUDController: NSObject {
     private var panel: FloatingHUDPanel?
     private var hostingView: PassthroughHostingView<HUDRootView>?
     private var localKeyMonitor: Any?
+    private var localScrollMonitor: Any?
+    private var swipeAccumX: CGFloat = 0
+    private var swipeAccumY: CGFloat = 0
+    private var swipeTriggeredForGesture = false
+    private var lastSwipeEventTime: TimeInterval = 0
     private var stateCancellable: AnyCancellable?
     private var editorCancellable: AnyCancellable?
     private var accessCheckTimer: Timer?
@@ -212,17 +178,6 @@ public final class HUDController: NSObject {
             return self.state.phase == .standby || self.state.phase == .menu || self.state.phase == .settings
         }
 
-        hosting.canHandleHorizontalSwipe = { [weak self] in
-            self?.state.phase == .menu
-        }
-
-        hosting.onHorizontalSwipe = { [weak self] direction in
-            guard let self, self.state.phase == .menu else { return }
-            withAnimation(MotionCurves.morphSpring) {
-                self.state.setMenuPage(direction > 0 ? .motions : .curves)
-            }
-        }
-
         hosting.onDragMoved = { [weak self] nextOrigin in
             guard let self, let panel = self.panel else { return }
             self.isUserDraggingPanel = true
@@ -273,6 +228,10 @@ public final class HUDController: NSObject {
         if let mon = localKeyMonitor {
             NSEvent.removeMonitor(mon)
             localKeyMonitor = nil
+        }
+        if let mon = localScrollMonitor {
+            NSEvent.removeMonitor(mon)
+            localScrollMonitor = nil
         }
         hotkeyGuard.stop()
         state.stopHardwareCapture()
@@ -365,6 +324,12 @@ public final class HUDController: NSObject {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             return self.handleLocalKey(event) ? nil : event
+        }
+
+        // Intercept two-finger horizontal trackpad swipes BEFORE SwiftUI's inner vertical NSScrollView consumes them.
+        localScrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .swipe]) { [weak self] event in
+            guard let self else { return event }
+            return self.handleMenuSwipeEvent(event) ? nil : event
         }
     }
 
@@ -632,6 +597,78 @@ public final class HUDController: NSObject {
         if isTyping { return false }
         if event.keyCode == 36 || event.keyCode == 76 {
             state.saveRecipeEditor()
+            return true
+        }
+        return false
+    }
+
+    /// Handle two-finger horizontal trackpad swipes across the Curves <-> Motion drawer before NSScrollView eats them.
+    private func handleMenuSwipeEvent(_ event: NSEvent) -> Bool {
+        guard state.phase == .menu,
+              let panel,
+              event.window === panel || panel.frame.contains(NSEvent.mouseLocation) else {
+            return false
+        }
+
+        if event.type == .swipe {
+            if abs(event.deltaX) > abs(event.deltaY), abs(event.deltaX) > 0 {
+                let target: MenuPage = event.deltaX < 0 ? .motions : .curves
+                withAnimation(MotionCurves.morphSpring) {
+                    state.setMenuPage(target)
+                }
+                return true
+            }
+            return false
+        }
+
+        guard event.type == .scrollWheel else { return false }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let isStart = event.phase == .began || event.phase == .mayBegin
+        let isEnd = event.phase == .ended || event.phase == .cancelled
+
+        if isStart || (event.phase == [] && event.momentumPhase == [] && now - lastSwipeEventTime > 0.28) {
+            swipeAccumX = 0
+            swipeAccumY = 0
+            swipeTriggeredForGesture = false
+        }
+        lastSwipeEventTime = now
+
+        if isEnd {
+            let consumed = swipeTriggeredForGesture
+            swipeAccumX = 0
+            swipeAccumY = 0
+            swipeTriggeredForGesture = false
+            return consumed
+        }
+
+        // Ignore trailing inertia after a swipe already flipped pages
+        if event.momentumPhase != [] {
+            return swipeTriggeredForGesture
+        }
+
+        let dx = event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.deltaX * 10.0
+        let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.deltaY * 10.0
+        swipeAccumX += dx
+        swipeAccumY += dy
+
+        if swipeTriggeredForGesture {
+            return true
+        }
+
+        if abs(swipeAccumX) >= 18.0 && abs(swipeAccumX) > abs(swipeAccumY) * 1.15 {
+            swipeTriggeredForGesture = true
+            // AppKit scrollingDeltaX already accounts for the user's macOS Natural Scrolling preference:
+            // negative deltaX shifts content left (revealing the right-hand Motion page), positive returns to Curves.
+            let target: MenuPage = swipeAccumX < 0 ? .motions : .curves
+            withAnimation(MotionCurves.morphSpring) {
+                state.setMenuPage(target)
+            }
+            return true
+        }
+
+        // Suppress tiny horizontal jitter while a mostly-horizontal gesture is building up
+        if abs(dx) > abs(dy) * 1.6 && abs(dx) >= 2.0 {
             return true
         }
         return false

@@ -95,7 +95,7 @@ public struct HUDRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Capsule())
         .onTapGesture {
-            state.armForNewTake(requireCleanRelease: true)
+            state.openMenu()
         }
     }
 
@@ -107,24 +107,15 @@ public struct HUDRootView: View {
                 Spacer(minLength: 2)
 
                 Button {
-                    state.armForNewTake(requireCleanRelease: true)
+                    state.openSettings()
                 } label: {
-                    HugeIcon(.draw, size: 11.5, lineWidth: 1.65)
-                        .foregroundStyle(finish.primaryInk.opacity(0.86))
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(TactilePressStyle())
-                .help("Draw Motion")
-
-                Button {
-                    state.openMenu()
-                } label: {
-                    HugeIcon(.presets, size: 11.5, lineWidth: 1.65)
+                    HugeIcon(.settings, size: 12.5, lineWidth: 1.3)
                         .foregroundStyle(finish.secondaryInk)
                         .frame(width: 20, height: 20)
                 }
                 .buttonStyle(TactilePressStyle())
-                .help("Curves")
+                .help("Settings")
+                .accessibilityLabel("Settings")
             }
         }
     }
@@ -136,15 +127,34 @@ public struct HUDRootView: View {
             TrackpadCanvasView(state: state)
                 .padding(7)
 
+            // Crisp pre-record countdown ring after clicking Redo or Draw
+            if state.phase == .armed && state.countdownStep > 0 {
+                ZStack {
+                    Circle()
+                        .stroke(finish.primaryInk.opacity(0.14), lineWidth: 2.2)
+                        .frame(width: 48, height: 48)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(max(0.02, 1.0 - state.countdownProgress)))
+                        .stroke(finish.accentColor.opacity(0.9), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 48, height: 48)
+                    Text("\(state.countdownStep)")
+                        .font(.system(size: 19, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(finish.primaryInk)
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+
             VStack {
-                // Top-left Locked badge (only when locked) & quiet top-right collapse button
+                // Top-left detected motion readout (in Review) & quiet top-right collapse button
                 HStack {
-                    if state.isHandsFreeLocked {
-                        Text("Locked")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(finish.accentColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
+                    if state.phase == .confirmed, let analysis = state.currentAnalysis {
+                        Text(state.primaryLabel(for: analysis))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(finish.primaryInk.opacity(0.90))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
                             .background(finish.recessedCapsuleFill, in: Capsule())
                             .padding(.leading, 14)
                     }
@@ -181,9 +191,9 @@ public struct HUDRootView: View {
                             finish: finish
                         )
                     } else if state.phase == .armed {
-                        Text(state.isHandsFreeLocked
-                             ? "Space to finish"
-                             : "Draw on trackpad")
+                        Text(state.countdownStep > 0
+                             ? "Get ready"
+                             : "Draw on trackpad / Esc to cancel")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(finish.secondaryInk.opacity(0.82))
                             .padding(.leading, 2)
@@ -193,33 +203,32 @@ public struct HUDRootView: View {
 
                     if state.phase == .confirmed {
                         Button {
-                            state.armForNewTake(requireCleanRelease: true)
+                            state.armWithCountdown()
                         } label: {
-                            HStack(spacing: 4.5) {
-                                HugeIcon(.redo, size: 11, lineWidth: 1.75)
+                            HStack(spacing: 4) {
+                                HugeIcon(.redo, size: 10.5, lineWidth: 1.75)
                                 Text("Redo")
                             }
                         }
                         .buttonStyle(MotionKeycapStyle(finish: finish))
 
-                        if state.isOneShotCapture {
+                        if !state.isOneShotCapture,
+                           let kind = state.currentAnalysis?.detectedKind,
+                           (kind == .easing || kind == .spring) {
                             Button {
-                                state.commitTake()
+                                state.saveLastTakeAsPreset()
                             } label: {
-                                Text("Send")
-                            }
-                            .buttonStyle(MotionKeycapStyle(finish: finish, prominent: true))
-                        } else {
-                            Button {
-                                state.openMenu()
-                            } label: {
-                                HStack(spacing: 4.5) {
-                                    HugeIcon(.presets, size: 11, lineWidth: 1.75)
-                                    Text("Curves")
-                                }
+                                Text("Save")
                             }
                             .buttonStyle(MotionKeycapStyle(finish: finish))
                         }
+
+                        Button {
+                            state.commitTake()
+                        } label: {
+                            Text(state.isOneShotCapture ? "Send" : "Copy")
+                        }
+                        .buttonStyle(MotionKeycapStyle(finish: finish, prominent: true))
                     } else if state.phase == .armed {
                         Button {
                             state.openMenu()
@@ -276,7 +285,7 @@ public struct HUDRootView: View {
                 Spacer(minLength: 4)
 
                 Button {
-                    state.armForNewTake(requireCleanRelease: true)
+                    state.armWithCountdown()
                 } label: {
                     HugeIcon(.draw, size: 11, lineWidth: 1.75)
                 }
@@ -443,6 +452,7 @@ public struct HUDRootView: View {
                         }
                         .animation(MotionCurves.hoverSpring, value: showsEdit)
                         .onHover { inside in
+                            if inside { state.touchMenuActivity() }
                             state.hoveredPresetId = inside ? preset.id : (state.hoveredPresetId == preset.id ? nil : state.hoveredPresetId)
                         }
                         .contextMenu {

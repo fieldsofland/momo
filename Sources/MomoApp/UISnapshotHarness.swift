@@ -142,7 +142,7 @@ public enum UISnapshotHarness {
         captureState(
             filename: "02_standby_pill_hover.png",
             title: "Standby Pill (Hovered)",
-            subtitle: "Reveals quick Draw & Presets actions on hover (142 x 28 pt)"
+            subtitle: "Quiet Settings shortcut on hover; click pill opens Curves (74 x 28 pt)"
         ) { state in
             state.phase = .standby
             state.isHoveringPill = true
@@ -158,14 +158,15 @@ public enum UISnapshotHarness {
             state.isHandsFreeLocked = false
         }
 
-        // 4. Hands-Free Locked
+        // 4. Redo Countdown Ring
         captureState(
             filename: "04_armed_locked.png",
-            title: "Hands-Free Locked",
-            subtitle: "Trigger + Space lock active for 2-hand animation"
+            title: "Redo Countdown (Get Ready)",
+            subtitle: "3-2-1 countdown before trackpad capture arms so you can lift off Redo and set your fingers"
         ) { state in
             state.phase = .armed
-            state.isHandsFreeLocked = true
+            state.countdownStep = 2
+            state.countdownProgress = 0.35
         }
 
         // 5. Live Recording (Digital Touch Ink from real capture #25 at ~920ms)

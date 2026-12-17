@@ -613,6 +613,7 @@ public final class HUDController: NSObject {
               event.window === panel || panel.frame.contains(NSEvent.mouseLocation) else {
             return false
         }
+        state.touchMenuActivity()
 
         if event.type == .swipe {
             if abs(event.deltaX) > abs(event.deltaY), abs(event.deltaX) > 0 {
@@ -753,12 +754,15 @@ public final class HUDController: NSObject {
                 state.finalizeCurrentTake(autoPasteImmediately: !state.isOneShotCapture)
                 return true
             }
-        case 49: // Space -> Redo
-            if state.phase == .confirmed || state.phase == .standby || state.phase == .menu {
-                state.armForNewTake(requireCleanRelease: true)
+        case 49: // Space -> Redo (with countdown from Review)
+            if state.phase == .confirmed {
+                state.armWithCountdown()
+                return true
+            } else if state.phase == .standby || state.phase == .menu {
+                state.armWithCountdown()
                 return true
             } else if state.phase == .recording {
-                state.finalizeCurrentTake(autoPasteImmediately: !state.isOneShotCapture)
+                state.finalizeCurrentTake(autoPasteImmediately: false)
                 return true
             }
         case 37: // L -> toggle hands-free lock

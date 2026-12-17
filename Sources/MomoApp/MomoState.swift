@@ -54,7 +54,7 @@ public final class MomoState: ObservableObject {
             if !copyFeedbackLabel.isEmpty {
                 return CGSize(width: 98, height: 28)
             }
-            return CGSize(width: isHoveringPill ? 98 : 44, height: 28)
+            return CGSize(width: isHoveringPill ? 74 : 44, height: 28)
         case .armed, .recording, .confirmed:
             return CGSize(width: 356, height: 234)
         case .menu:
@@ -78,6 +78,10 @@ public final class MomoState: ObservableObject {
     @Published public var liveTrails: [Int: [TouchSample]] = [:]
     @Published public var liveElapsedMs: Double = 0
     @Published public var waitingForFingerLift: Bool = false
+    /// Non-zero (3, 2, 1) during the pre-record countdown after clicking Redo or Draw, so the user can reposition their hand.
+    @Published public var countdownStep: Int = 0
+    @Published public var countdownProgress: Double = 0
+    @Published public var savedCurrentTake: Bool = false
 
     // Latest analysis, presets & motion recipes
     @Published public var lastTake: RecordedTake? = nil
@@ -140,7 +144,10 @@ public final class MomoState: ObservableObject {
     private var finishTimer: Timer? = nil
     private var replayTimer: Timer? = nil
     private var autoCollapseTask: Task<Void, Never>? = nil
+    private var menuIdleTask: Task<Void, Never>? = nil
+    private var countdownTask: Task<Void, Never>? = nil
     private var replayEpoch: TimeInterval = ProcessInfo.processInfo.systemUptime
+    public let menuIdleTimeoutSeconds: TimeInterval = 30.0
 
     public var currentAnalysis: MotionAnalysis? {
         lastTake?.analysis
@@ -190,6 +197,10 @@ public final class MomoState: ObservableObject {
         clearCopyFeedback()
         recipeHoverIntentTask?.cancel()
         recipeHoverIntentTask = nil
+        menuIdleTask?.cancel()
+        menuIdleTask = nil
+        countdownTask?.cancel()
+        countdownTask = nil
         autoCollapseTask?.cancel()
         finishTimer?.invalidate()
         finishTimer = nil
@@ -220,27 +231,31 @@ public final class MomoState: ObservableObject {
 
     // MARK: - Trigger, Menu & Lock Controls
 
+    /// Hold hotkey opens Draw hands-free so you can release the keyboard and perform 1- or multi-finger gestures.
     public func beginPushToTalk() {
         autoCollapseTask?.cancel()
+        menuIdleTask?.cancel()
+        countdownTask?.cancel()
         isPushToTalkHeld = true
+        isHandsFreeLocked = true
         triggeredViaPushToTalk = true
         armForNewTake(requireCleanRelease: false)
     }
 
     public func endPushToTalk() {
         isPushToTalkHeld = false
-        guard !isHandsFreeLocked else { return }
+        // If the user already drew while holding the key, finalize into Review immediately on release;
+        // otherwise stay calmly armed so both hands are free for multi-finger trackpad gestures.
         if phase == .recording && hadAnyTouchesInTake {
-            finalizeCurrentTake(autoPasteImmediately: !isOneShotCapture)
-        } else if phase == .armed {
-            phase = isOneShotCapture ? .armed : .standby
-            syncHardwareAndTimersForPhase()
-            updateSystemSuppression()
+            finalizeCurrentTake(autoPasteImmediately: false)
         }
     }
 
     public func openSettings() {
         clearCopyFeedback()
+        menuIdleTask?.cancel()
+        countdownTask?.cancel()
+        countdownStep = 0
         refreshAccessibilityStatus()
         phase = .settings
         syncHardwareAndTimersForPhase()
@@ -250,6 +265,8 @@ public final class MomoState: ObservableObject {
     public func openMenu() {
         clearCopyFeedback()
         autoCollapseTask?.cancel()
+        countdownTask?.cancel()
+        countdownStep = 0
         finishTimer?.invalidate()
         finishTimer = nil
         isHandsFreeLocked = false
@@ -259,6 +276,19 @@ public final class MomoState: ObservableObject {
         phase = .menu
         syncHardwareAndTimersForPhase()
         updateSystemSuppression()
+        touchMenuActivity()
+    }
+
+    /// Reset the 30-second inactivity timer whenever the user interacts with Curves or Motion.
+    public func touchMenuActivity() {
+        menuIdleTask?.cancel()
+        guard phase == .menu, !isOneShotCapture else { return }
+        let timeoutNs = UInt64(menuIdleTimeoutSeconds * 1_000_000_000)
+        menuIdleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: timeoutNs)
+            guard !Task.isCancelled, let self, self.phase == .menu else { return }
+            self.enterStandby()
+        }
     }
 
     public func setMenuPage(_ page: MenuPage) {
@@ -270,6 +300,7 @@ public final class MomoState: ObservableObject {
             menuPage = page
         }
         menuPageProgress = target
+        touchMenuActivity()
     }
 
     public func updateInteractiveMenuSwipe(progress: Double) {
@@ -283,6 +314,7 @@ public final class MomoState: ObservableObject {
         if menuPage != nearest {
             menuPage = nearest
         }
+        touchMenuActivity()
     }
 
     public func finishInteractiveMenuSwipe(to page: MenuPage, duration: Double = 0.24) {
@@ -292,12 +324,14 @@ public final class MomoState: ObservableObject {
             menuPage = page
             menuPageProgress = target
         }
+        touchMenuActivity()
     }
 
     /// Hover-intent debounce so skimming quickly across Motion rows never triggers janky preview restarts.
     /// Row highlight updates immediately; the preview stage switches and animates only once the cursor settles.
     public func setHoveredRecipe(_ id: String?) {
         hoveredRecipeId = id
+        if id != nil { touchMenuActivity() }
         recipeHoverIntentTask?.cancel()
         recipeHoverIntentTask = nil
 
@@ -343,6 +377,11 @@ public final class MomoState: ObservableObject {
     public func armForNewTake(requireCleanRelease: Bool = true) {
         clearCopyFeedback()
         autoCollapseTask?.cancel()
+        menuIdleTask?.cancel()
+        countdownTask?.cancel()
+        countdownStep = 0
+        countdownProgress = 0
+        savedCurrentTake = false
         finishTimer?.invalidate()
         finishTimer = nil
         currentTakeFrames.removeAll(keepingCapacity: true)
@@ -360,6 +399,56 @@ public final class MomoState: ObservableObject {
         phase = .armed
         syncHardwareAndTimersForPhase()
         updateSystemSuppression()
+    }
+
+    /// Arm Draw after a crisp 3-2-1 countdown so clicking Redo or Draw gives time to lift off the button and get set.
+    public func armWithCountdown(steps: Int = 3, stepDuration: TimeInterval = 0.45) {
+        clearCopyFeedback()
+        autoCollapseTask?.cancel()
+        menuIdleTask?.cancel()
+        countdownTask?.cancel()
+        finishTimer?.invalidate()
+        finishTimer = nil
+
+        currentTakeFrames.removeAll(keepingCapacity: true)
+        activeTouches = []
+        liveTrails = [:]
+        activePresetId = nil
+        recordingStartMs = nil
+        hadAnyTouchesInTake = false
+        liveElapsedMs = 0
+        didAutoPaste = false
+        savedCurrentTake = false
+        isHandsFreeLocked = true
+        triggeredViaPushToTalk = false
+
+        countdownStep = max(1, steps)
+        countdownProgress = 0
+        phase = .armed
+        syncHardwareAndTimersForPhase()
+        updateSystemSuppression()
+
+        let totalSec = Double(max(1, steps)) * stepDuration
+        let start = ProcessInfo.processInfo.systemUptime
+        countdownTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, self.phase == .armed {
+                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                if elapsed >= totalSec {
+                    self.countdownStep = 0
+                    self.countdownProgress = 1
+                    self.waitingForFingerLift = !self.latestTouchesWereEmpty
+                    self.armedReadyWallTime = ProcessInfo.processInfo.systemUptime + 0.06
+                    self.syncHardwareAndTimersForPhase()
+                    self.updateSystemSuppression()
+                    return
+                }
+                let remainingSteps = max(1, steps - Int(elapsed / stepDuration))
+                let stepFrac = (elapsed.truncatingRemainder(dividingBy: stepDuration)) / stepDuration
+                self.countdownStep = remainingSteps
+                self.countdownProgress = stepFrac
+                try? await Task.sleep(for: .seconds(1.0 / 60.0))
+            }
+        }
     }
 
     public func handleEscape() {
@@ -387,6 +476,9 @@ public final class MomoState: ObservableObject {
 
     public func enterStandby() {
         autoCollapseTask?.cancel()
+        menuIdleTask?.cancel()
+        countdownTask?.cancel()
+        countdownStep = 0
         isHandsFreeLocked = false
         isPushToTalkHeld = false
         finishTimer?.invalidate()
@@ -464,7 +556,19 @@ public final class MomoState: ObservableObject {
         )
         try? presetStore.saveUserPreset(preset)
         reloadPresets()
+        savedCurrentTake = true
         statusLine = "Saved \(name)"
+        if phase == .confirmed && !isOneShotCapture {
+            clearCopyFeedback()
+            copyFeedbackLabel = "Saved"
+            runCopyFeedback(remaining: 0.65)
+            autoCollapseTask?.cancel()
+            autoCollapseTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 650_000_000)
+                guard !Task.isCancelled, let self, self.phase == .confirmed else { return }
+                self.enterStandby()
+            }
+        }
     }
 
     public func deleteUserPreset(_ preset: MotionPreset) {
@@ -580,7 +684,7 @@ public final class MomoState: ObservableObject {
 
     private func ingestFrame(_ frame: TrackpadFrame) {
         latestTouchesWereEmpty = frame.touches.isEmpty
-        guard phase == .armed || phase == .recording else { return }
+        guard (phase == .armed && countdownStep == 0) || phase == .recording else { return }
 
         if phase == .armed && waitingForFingerLift {
             if frame.touches.isEmpty {
@@ -635,7 +739,7 @@ public final class MomoState: ObservableObject {
             guard phase == .recording, hadAnyTouchesInTake else { return }
 
             if !isPushToTalkHeld {
-                let graceSec = isHandsFreeLocked ? 0.50 : 0.24
+                let graceSec = 0.28
                 scheduleAutoFinalize(after: graceSec)
             }
         }
@@ -680,7 +784,7 @@ public final class MomoState: ObservableObject {
             recordingStartMs = nil
             hadAnyTouchesInTake = false
             liveElapsedMs = 0
-            phase = triggeredViaPushToTalk && !isPushToTalkHeld && !isOneShotCapture ? .standby : .armed
+            phase = .armed
             syncHardwareAndTimersForPhase()
             updateSystemSuppression()
             return
@@ -698,13 +802,7 @@ public final class MomoState: ObservableObject {
         resetReplayClock()
         syncHardwareAndTimersForPhase()
         updateSystemSuppression()
-        deliver(analysis, allowPaste: autoPasteImmediately && !isOneShotCapture)
-        guard !isOneShotCapture else { return }
-
-        // Let the user watch the magic morph + contextual specimen replay smoothly before folding back to micro-pill
-        if triggeredViaPushToTalk {
-            scheduleCollapse(after: 2.35)
-        }
+        // Stay open in Review so the user can inspect what Momo detected, Redo with a countdown, Save, or Copy when ready.
     }
 
     public func commitTake() {
@@ -714,7 +812,12 @@ public final class MomoState: ObservableObject {
             onCommit?(analysis)
         } else {
             deliver(analysis)
-            enterStandby()
+            autoCollapseTask?.cancel()
+            autoCollapseTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 560_000_000)
+                guard !Task.isCancelled, let self, self.phase == .confirmed else { return }
+                self.enterStandby()
+            }
         }
     }
 
@@ -826,7 +929,17 @@ public final class MomoState: ObservableObject {
             capture.stop()
             isHardwareTrackpadActive = false
             stopReplayClock()
-        case .armed, .recording:
+        case .armed:
+            if countdownStep == 0 {
+                if !isHardwareTrackpadActive {
+                    isHardwareTrackpadActive = capture.start()
+                }
+            } else {
+                capture.stop()
+                isHardwareTrackpadActive = false
+            }
+            stopReplayClock()
+        case .recording:
             if !isHardwareTrackpadActive {
                 isHardwareTrackpadActive = capture.start()
             }
@@ -839,7 +952,7 @@ public final class MomoState: ObservableObject {
     }
 
     private func updateSystemSuppression() {
-        let shouldSuppress = (phase == .armed || phase == .recording) && (isPushToTalkHeld || isHandsFreeLocked)
+        let shouldSuppress = (phase == .armed && countdownStep == 0) || phase == .recording
         onSuppressionChanged?(shouldSuppress)
     }
 

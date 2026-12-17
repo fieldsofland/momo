@@ -64,6 +64,20 @@ func parseOption(_ flag: String, in args: [String]) -> String? {
 }
 
 @MainActor
+private final class MomoAppDelegate: NSObject, NSApplicationDelegate {
+    private let onReopen: @MainActor () -> Void
+
+    init(onReopen: @escaping @MainActor () -> Void) {
+        self.onReopen = onReopen
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        onReopen()
+        return true
+    }
+}
+
+@MainActor
 func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext, timeScale: Double, format: OutputFormat) -> Int32 {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
@@ -71,6 +85,12 @@ func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext, timeS
     let state = MomoState(oneShot: oneShot, initialContext: context, startInStandby: startInStandby)
     _ = timeScale
     let controller = HUDController(state: state)
+    let appDelegate = MomoAppDelegate {
+        if state.phase == .standby {
+            state.openMenu()
+        }
+    }
+    app.delegate = appDelegate
 
     var exitCode: Int32 = 0
     var committedAnalysis: MotionAnalysis? = nil
@@ -88,7 +108,9 @@ func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext, timeS
     }
 
     controller.show()
-    app.run()
+    withExtendedLifetime(appDelegate) {
+        app.run()
+    }
 
     if let analysis = committedAnalysis {
         let output: String
@@ -164,7 +186,7 @@ func runCollectorApp(directory: URL) -> Int32 {
 
 // MARK: - Main Entrypoint
 
-let args = Array(CommandLine.arguments.dropFirst())
+let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
 let command = args.first ?? "hud"
 
 switch command {

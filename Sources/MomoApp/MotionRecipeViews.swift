@@ -246,12 +246,11 @@ struct MotionRecipePreviewStage: View {
         let blur = (recipe.blurPx ?? 0) * (recipe.role == .exit ? p : (1.0 - p)) * 0.45
 
         return ZStack {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(finish.primaryInk.opacity(0.11), style: StrokeStyle(lineWidth: 0.75, dash: [2.5, 2.5]))
-                .frame(width: 84, height: 32)
+                .frame(width: 104, height: 40)
 
             miniCardSurface
-                .frame(width: 84, height: 32)
                 .scaleEffect(CGFloat(sc))
                 .offset(off)
                 .opacity(max(0, min(1, op)))
@@ -855,27 +854,28 @@ struct MotionRecipePreviewStage: View {
     }
 
     private var miniCardSurface: some View {
-        HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(finish.primaryInk.opacity(0.32))
-                .frame(width: 14, height: 14)
-            VStack(alignment: .leading, spacing: 3.5) {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(finish.primaryInk.opacity(0.28))
+                .frame(width: 20, height: 20)
+            VStack(alignment: .leading, spacing: 4) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(finish.primaryInk.opacity(0.76))
-                    .frame(width: 34, height: 3.5)
+                    .fill(finish.primaryInk.opacity(0.82))
+                    .frame(width: 50, height: 3.5)
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(finish.primaryInk.opacity(0.34))
-                    .frame(width: 22, height: 3)
+                    .fill(finish.primaryInk.opacity(0.36))
+                    .frame(width: 34, height: 3.0)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 7)
+        .padding(.horizontal, 10)
+        .frame(width: 104, height: 40)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.11 : 0.14))
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(finish.primaryInk.opacity(finish.isLightFinish ? 0.12 : 0.16))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(finish.primaryInk.opacity(0.24), lineWidth: 0.65)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(finish.primaryInk.opacity(0.28), lineWidth: 0.65)
                 )
         )
     }

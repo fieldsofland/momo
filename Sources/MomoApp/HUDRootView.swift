@@ -425,7 +425,7 @@ public struct HUDRootView: View {
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                                             .strokeBorder(
-                                                isHovered ? finish.specularTopHighlight.opacity(0.28) : Color.clear,
+                                                (isHovered && !finish.isFlatOLED) ? finish.specularTopHighlight.opacity(0.28) : Color.clear,
                                                 lineWidth: 0.5
                                             )
                                     )
@@ -559,7 +559,7 @@ public struct HUDRootView: View {
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                                 .strokeBorder(
-                                                    isHovered ? finish.specularTopHighlight.opacity(0.28) : Color.clear,
+                                                    (isHovered && !finish.isFlatOLED) ? finish.specularTopHighlight.opacity(0.28) : Color.clear,
                                                     lineWidth: 0.5
                                                 )
                                         )

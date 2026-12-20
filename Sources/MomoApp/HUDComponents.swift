@@ -261,11 +261,9 @@ public struct MotionKeycapStyle: ButtonStyle {
                 .background(
                     ZStack {
                         if finish.isFlatOLED {
-                            let fillAlpha = pressed ? 0.07 : (prominent ? 0.16 : (isHovered ? 0.145 : 0.10))
+                            let fillAlpha = pressed ? 0.08 : (prominent ? 0.17 : (isHovered ? 0.15 : 0.11))
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .fill(Color.white.opacity(fillAlpha))
-                            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                .strokeBorder(Color.white.opacity(prominent ? 0.18 : 0.11), lineWidth: 0.6)
                         } else {
                             // Tactile keycap face gradient
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -364,10 +362,7 @@ struct DurationStatusCapsule: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(finish.recessedCapsuleFill)
 
-                if finish.isFlatOLED {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
-                } else {
+                if !finish.isFlatOLED {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(
                             LinearGradient(

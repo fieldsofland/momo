@@ -735,10 +735,7 @@ struct RecessedWell: View {
         ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(finish.recessedCapsuleFill)
-            if finish.isFlatOLED {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.6)
-            } else {
+            if !finish.isFlatOLED {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
@@ -768,9 +765,7 @@ struct KeycapFace: View {
         ZStack {
             if finish.isFlatOLED {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color.white.opacity(0.13))
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+                    .fill(Color.white.opacity(0.15))
             } else {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(LinearGradient(colors: [finish.keycapFaceTop, finish.keycapFaceBottom], startPoint: .top, endPoint: .bottom))

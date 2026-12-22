@@ -154,6 +154,9 @@ struct PresetArguments {
     }
 
     private static func double(_ value: Any) -> Double? {
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return nil
+        }
         let number = (value as? String).map { Double($0.trimmingCharacters(in: .whitespaces)) } ?? (value as? Double)
         return number.flatMap { $0.isFinite ? $0 : nil }
     }

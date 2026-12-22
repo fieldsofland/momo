@@ -94,8 +94,11 @@ public struct BezierControlPoints: Sendable, Equatable {
     public var css: String {
         let values = [x1, y1, x2, y2]
         let fitsTwoDecimals = values.allSatisfy { abs($0 * 100 - ($0 * 100).rounded()) < 1e-6 }
-        let text = values.map { v -> String in
-            if fitsTwoDecimals { return String(format: "%.2f", v) }
+        let text = values.map { raw -> String in
+            let v = raw == 0 ? 0.0 : raw
+            if fitsTwoDecimals {
+                return String(format: "%.2f", abs(v) < 0.005 ? 0.0 : v)
+            }
             var s = String(format: "%.4f", v)
             while s.hasSuffix("0") { s.removeLast() }
             if s.hasSuffix(".") { s.removeLast() }
@@ -166,14 +169,27 @@ public struct SpringPhysics: Sendable, Equatable {
 
     /// Time after which the spring stays within `tolerance` of its target (default 0.5% of travel), capped at 20 s.
     public func settleDurationMs(tolerance: Double = 0.005) -> Double {
-        let omega = sqrt(stiffness / mass)
-        let zeta = dampingRatio
-        let slowestDecay = zeta <= 1.0 ? zeta * omega : omega / (zeta + sqrt(zeta * zeta - 1.0))
+        let safe: SpringPhysics
+        if isValid {
+            safe = self
+        } else {
+            safe = SpringPhysics(
+                mass: mass.isFinite ? max(0.05, min(100.0, mass)) : 1.0,
+                stiffness: stiffness.isFinite ? max(1.0, min(20_000.0, stiffness)) : 360.0,
+                damping: damping.isFinite ? max(0.1, min(2_000.0, damping)) : 28.0,
+                initialVelocity: initialVelocity.isFinite ? max(-1_000.0, min(1_000.0, initialVelocity)) : 0.0
+            )
+        }
+        let omega = sqrt(safe.stiffness / safe.mass)
+        let zeta = safe.dampingRatio
+        let slowestDecay = zeta <= 1.0 ? zeta * omega : omega / (zeta + sqrt(max(0.0, zeta * zeta - 1.0)))
+        guard slowestDecay.isFinite, slowestDecay > 1e-9 else { return 20_000.0 }
         // Upper bound where the decay envelope is guaranteed below tolerance, then scan back to the last crossing
-        let horizon = min(20.0, (log(1.0 / tolerance) + log(1.0 + abs(initialVelocity) / omega) + 4.0) / slowestDecay)
+        let horizon = min(20.0, (log(1.0 / tolerance) + log(1.0 + abs(safe.initialVelocity) / omega) + 4.0) / slowestDecay)
+        guard horizon.isFinite, horizon > 0 else { return 20_000.0 }
         let step = horizon / 4000.0
         var t = horizon
-        while t > step, abs(value(atSec: t) - 1.0) <= tolerance {
+        while t > step, abs(safe.value(atSec: t) - 1.0) <= tolerance {
             t -= step
         }
         return min(horizon, t + step) * 1000.0

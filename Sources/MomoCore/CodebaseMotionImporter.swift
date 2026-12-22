@@ -110,10 +110,12 @@ public enum CodebaseMotionImporter {
         "version", "port", "ip", "date", "bbox"
     ]
 
+    private static let nonMotionArrayKeywordSet: Set<String> = Set(nonMotionArrayKeywords)
+
     private static let maxFileBytes = 512 * 1024
     private static let maxFiles = 8000
 
-    private struct Candidate {
+    private struct Candidate: Sendable {
         let rawName: String?
         let model: FitModel
         let bezier: BezierControlPoints?
@@ -155,21 +157,43 @@ public enum CodebaseMotionImporter {
             files = [rootURL]
         }
 
-        var allCandidates: [Candidate] = []
-        for fileURL in files {
-            let relPath = relativePath(of: fileURL, root: isDir.boolValue ? rootURL : rootURL.deletingLastPathComponent())
-            guard let text = readSmallUTF8File(fileURL) else { continue }
-            let ext = fileURL.pathExtension.lowercased()
-            let fileScore = filePriority(relativePath: relPath)
-            let found = extractCandidates(from: text, relativePath: relPath, fileExtension: ext, filePriority: fileScore)
-            allCandidates.append(contentsOf: found)
+        let baseDir = isDir.boolValue ? rootURL : rootURL.deletingLastPathComponent()
+        let resolvedBase = baseDir.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootPrefix = resolvedBase.hasSuffix("/") ? resolvedBase : resolvedBase + "/"
+
+        let allCandidates: [Candidate]
+        if files.count > 1 {
+            let slots = ParallelSlotStorage<[Candidate]>(repeating: [], count: files.count)
+            DispatchQueue.concurrentPerform(iterations: files.count) { index in
+                let fileURL = files[index]
+                let relPath = relativePath(of: fileURL, rootPrefix: rootPrefix)
+                guard let text = readSmallUTF8File(fileURL) else { return }
+                let ext = fileURL.pathExtension.lowercased()
+                let fileScore = filePriority(relativePath: relPath)
+                slots[index] = extractCandidates(from: text, relativePath: relPath, fileExtension: ext, filePriority: fileScore)
+            }
+            var flattened: [Candidate] = []
+            for index in 0..<files.count {
+                flattened.append(contentsOf: slots[index])
+            }
+            allCandidates = flattened
+        } else {
+            var flattened: [Candidate] = []
+            for fileURL in files {
+                let relPath = relativePath(of: fileURL, rootPrefix: rootPrefix)
+                guard let text = readSmallUTF8File(fileURL) else { continue }
+                let ext = fileURL.pathExtension.lowercased()
+                let fileScore = filePriority(relativePath: relPath)
+                flattened.append(contentsOf: extractCandidates(from: text, relativePath: relPath, fileExtension: ext, filePriority: fileScore))
+            }
+            allCandidates = flattened
         }
 
         // Deduplicate by mathematical fingerprint, keeping the highest-priority named definition
         var bestByMath: [String: Candidate] = [:]
         for cand in allCandidates {
             if let existing = bestByMath[cand.mathKey] {
-                if rank(cand) > rank(existing) {
+                if isBetter(cand, than: existing) {
                     bestByMath[cand.mathKey] = cand
                 }
             } else {
@@ -178,16 +202,17 @@ public enum CodebaseMotionImporter {
         }
 
         let ranked = bestByMath.values
-            .sorted { a, b in
-                let ra = rank(a)
-                let rb = rank(b)
-                if ra != rb { return ra > rb }
-                if a.relativePath != b.relativePath { return a.relativePath < b.relativePath }
-                return a.lineNumber < b.lineNumber
-            }
+            .sorted(by: isBetter)
             .prefix(max(1, maxResults))
 
-        let existingPresets = (try? store.readUserPresets()).map { PresetStore.builtInPresets + $0 } ?? store.allPresets()
+        let userPresets: [MotionPreset]
+        if dryRun {
+            userPresets = (try? store.readUserPresets()) ?? []
+        } else {
+            // Surface corrupt presets.json errors instead of swallowing them and reporting empty results.
+            userPresets = try store.readUserPresets()
+        }
+        let existingPresets = PresetStore.builtInPresets + userPresets
         var usedNames = Set(existingPresets.map { PresetStore.key($0.name) })
         var discovered: [DiscoveredMotionToken] = []
         var toSave: [MotionPreset] = []
@@ -206,14 +231,8 @@ public enum CodebaseMotionImporter {
         }
 
         var imported: [MotionPreset] = []
-        if !dryRun {
-            // Insert in reverse so highest-priority curves appear near the top of the drawer
-            for preset in toSave.reversed() {
-                if let saved = try? store.upsert(preset) {
-                    imported.append(saved.preset)
-                }
-            }
-            imported.reverse()
+        if !dryRun && !toSave.isEmpty {
+            imported = try store.upsertAll(toSave)
         }
 
         return CodebaseImportReport(
@@ -257,7 +276,10 @@ public enum CodebaseMotionImporter {
             if shouldSkipFileName(name, path: item.path) { continue }
 
             results.append(item)
-            if results.count >= maxFiles { break }
+        }
+        results.sort { $0.path < $1.path }
+        if results.count > maxFiles {
+            results.removeSubrange(maxFiles...)
         }
         return results
     }
@@ -283,19 +305,35 @@ public enum CodebaseMotionImporter {
         return false
     }
 
-    private static func relativePath(of file: URL, root: URL) -> String {
+    private static func relativePath(of file: URL, rootPrefix: String) -> String {
         let resolvedFile = file.resolvingSymlinksInPath().standardizedFileURL.path
-        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
-        let prefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
-        if resolvedFile.hasPrefix(prefix) {
-            return String(resolvedFile.dropFirst(prefix.count))
+        if resolvedFile.hasPrefix(rootPrefix) {
+            return String(resolvedFile.dropFirst(rootPrefix.count))
         }
         return file.lastPathComponent
     }
 
     private static func readSmallUTF8File(_ url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url), data.count <= maxFileBytes else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true else {
+            return nil
+        }
+        if let size = values.fileSize, size > maxFileBytes || size == 0 {
+            return nil
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxFileBytes + 1),
+              !data.isEmpty, data.count <= maxFileBytes else {
+            return nil
+        }
+        guard var text = String(data: data, encoding: .utf8) else { return nil }
+        if text.contains("\r") {
+            text = text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+        }
+        return text
     }
 
     private static func filePriority(relativePath: String) -> Int {
@@ -324,72 +362,87 @@ public enum CodebaseMotionImporter {
         filePriority: Int
     ) -> [Candidate] {
         var candidates: [Candidate] = []
-        let lines = text.components(separatedBy: .newlines)
         let isMotionFile = filePriority >= 40
 
+        let fileMayHaveExplicitBezier = text.range(of: "bezier", options: .caseInsensitive) != nil
+            || text.range(of: "timingcurve", options: .caseInsensitive) != nil
+            || text.range(of: "controlpoints", options: .caseInsensitive) != nil
+        let fileMayHaveArray = fileExtension != "swift" && text.contains("[")
+        let fileMayHaveSwiftSpring = fileExtension == "swift" && text.contains("pring")
+
         // 1. Line-oriented extraction (fast, exact line numbers, handles CSS/SCSS/JS/TS/Swift/JSON)
-        for (idx, line) in lines.enumerated() {
-            let lineNum = idx + 1
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("//") || trimmed.hasPrefix("*") || trimmed.hasPrefix("/*") {
-                continue
-            }
-            let prevLine = idx > 0 ? lines[idx - 1] : ""
+        if fileMayHaveExplicitBezier || fileMayHaveArray || fileMayHaveSwiftSpring {
+            let lines = text.components(separatedBy: "\n")
+            for (idx, line) in lines.enumerated() {
+                let lineNum = idx + 1
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty || trimmed.hasPrefix("//") || trimmed.hasPrefix("*") || trimmed.hasPrefix("/*") {
+                    continue
+                }
+                let prevLine = idx > 0 ? lines[idx - 1] : ""
 
-            // 1a. Explicit cubic-bezier(...), Easing.bezier(...), timingCurve(...), controlPoints: ...
-            for match in extractExplicitBeziers(in: line) {
-                let rawName = extractIdentifierName(from: line, fallbackLine: prevLine)
-                let namedBonus = rawName != nil ? 30 : 0
-                candidates.append(Candidate(
-                    rawName: rawName,
-                    model: .bezier,
-                    bezier: match,
-                    spring: nil,
-                    relativePath: relativePath,
-                    lineNumber: lineNum,
-                    priority: filePriority + 35 + namedBonus,
-                    notes: nil
-                ))
-            }
+                // 1a. Explicit cubic-bezier(...), Easing.bezier(...), timingCurve(...), controlPoints: ...
+                if fileMayHaveExplicitBezier && (
+                    line.range(of: "bezier", options: .caseInsensitive) != nil
+                        || line.range(of: "timingcurve", options: .caseInsensitive) != nil
+                        || line.range(of: "controlpoints", options: .caseInsensitive) != nil
+                ) {
+                    for match in extractExplicitBeziers(in: line) {
+                        let rawName = extractIdentifierName(from: line, fallbackLine: prevLine)
+                        let namedBonus = rawName != nil ? 30 : 0
+                        candidates.append(Candidate(
+                            rawName: rawName,
+                            model: .bezier,
+                            bezier: match,
+                            spring: nil,
+                            relativePath: relativePath,
+                            lineNumber: lineNum,
+                            priority: filePriority + 35 + namedBonus,
+                            notes: nil
+                        ))
+                    }
+                }
 
-            // 1b. Named 4-number arrays in JS/TS/JSON: e.g. `easeOut: [0.22, 1, 0.36, 1]` (W3C `$value` handled below)
-            if fileExtension != "swift",
-               !line.contains("\"$value\""),
-               let (rawName, pts) = extractNamedBezierArray(line: line, prevLine: prevLine, isMotionFile: isMotionFile) {
-                candidates.append(Candidate(
-                    rawName: rawName,
-                    model: .bezier,
-                    bezier: pts,
-                    spring: nil,
-                    relativePath: relativePath,
-                    lineNumber: lineNum,
-                    priority: filePriority + 30 + (rawName != nil ? 25 : 0),
-                    notes: nil
-                ))
-            }
-
-            // 1c. SwiftUI springs: `.spring(response: ..., dampingFraction: ...)`, `.spring(duration: ..., bounce: ...)`,
-            //     `.interpolatingSpring(mass: ..., stiffness: ..., damping: ...)`
-            if fileExtension == "swift" {
-                if let spring = extractSwiftUISpring(in: line) {
-                    let rawName = extractIdentifierName(from: line, fallbackLine: prevLine)
+                // 1b. Named 4-number arrays in JS/TS/JSON: e.g. `easeOut: [0.22, 1, 0.36, 1]` (W3C `$value` handled below)
+                if fileMayHaveArray,
+                   line.contains("["),
+                   !line.contains("\"$value\""),
+                   let (rawName, pts) = extractNamedBezierArray(line: line, prevLine: prevLine, isMotionFile: isMotionFile) {
                     candidates.append(Candidate(
                         rawName: rawName,
-                        model: .spring,
-                        bezier: nil,
-                        spring: spring,
+                        model: .bezier,
+                        bezier: pts,
+                        spring: nil,
                         relativePath: relativePath,
                         lineNumber: lineNum,
-                        priority: filePriority + 32 + (rawName != nil ? 28 : 0),
-                        notes: "Imported from SwiftUI spring"
+                        priority: filePriority + 30 + (rawName != nil ? 25 : 0),
+                        notes: nil
                     ))
+                }
+
+                // 1c. SwiftUI springs: `.spring(response: ..., dampingFraction: ...)`, `.spring(duration: ..., bounce: ...)`,
+                //     `.interpolatingSpring(mass: ..., stiffness: ..., damping: ...)`
+                if fileMayHaveSwiftSpring, line.contains("pring") {
+                    if let spring = extractSwiftUISpring(in: line) {
+                        let rawName = extractIdentifierName(from: line, fallbackLine: prevLine)
+                        candidates.append(Candidate(
+                            rawName: rawName,
+                            model: .spring,
+                            bezier: nil,
+                            spring: spring,
+                            relativePath: relativePath,
+                            lineNumber: lineNum,
+                            priority: filePriority + 32 + (rawName != nil ? 28 : 0),
+                            notes: "Imported from SwiftUI spring"
+                        ))
+                    }
                 }
             }
         }
 
         // 2. Multi-line JS/TS/JSON spring objects: `{ ... stiffness: 320, damping: 28 ... }`
-        if fileExtension != "swift" {
-            candidates.append(contentsOf: extractObjectSprings(from: text, lines: lines, relativePath: relativePath, filePriority: filePriority))
+        if fileExtension != "swift", text.contains("stiffness"), text.contains("damping") {
+            candidates.append(contentsOf: extractObjectSprings(from: text, relativePath: relativePath, filePriority: filePriority))
         }
 
         // 3. W3C Design Tokens JSON (`"$type": "cubicBezier"` + `"$value": [...]`)
@@ -456,8 +509,7 @@ public enum CodebaseMotionImporter {
                 .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
                 .map(String.init)
         )
-        let blockedWordSet = Set(nonMotionArrayKeywords)
-        if !nameWords.isDisjoint(with: blockedWordSet) {
+        if !nameWords.isDisjoint(with: nonMotionArrayKeywordSet) {
             return nil
         }
         let contextLower = ((rawName ?? "") + " " + line).lowercased()
@@ -522,13 +574,15 @@ public enum CodebaseMotionImporter {
 
     private static func extractObjectSprings(
         from text: String,
-        lines: [String],
         relativePath: String,
         filePriority: Int
     ) -> [Candidate] {
         guard let regex = objectSpringBlockRegex else { return [] }
         let ns = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [] }
+
+        let newlineOffsets = utf16NewlineOffsets(in: text)
         var out: [Candidate] = []
         for m in matches {
             let body = ns.substring(with: m.range(at: 3))
@@ -541,7 +595,7 @@ public enum CodebaseMotionImporter {
 
             let nameRange = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
             let rawName = nameRange.location != NSNotFound ? ns.substring(with: nameRange) : nil
-            let lineNum = lineNumber(atUTF16Offset: m.range.location, in: ns)
+            let lineNum = lineNumber(atUTF16Offset: m.range.location, newlineOffsets: newlineOffsets)
 
             out.append(Candidate(
                 rawName: rawName,
@@ -568,13 +622,15 @@ public enum CodebaseMotionImporter {
             return []
         }
         var out: [Candidate] = []
+        var tokenOrdinal = 0
 
         func walk(_ node: [String: Any], path: [String]) {
             if let type = (node["$type"] ?? node["type"]) as? String,
                type.lowercased() == "cubicbezier" || type.lowercased() == "easing",
                let val = node["$value"] ?? node["value"] {
                 let pts: BezierControlPoints?
-                if let arr = val as? [NSNumber], arr.count == 4 {
+                if let arr = val as? [NSNumber], arr.count == 4,
+                   arr.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() }) {
                     let p = BezierControlPoints(x1: arr[0].doubleValue, y1: arr[1].doubleValue, x2: arr[2].doubleValue, y2: arr[3].doubleValue)
                     pts = p.isValid ? p : nil
                 } else if let str = val as? String {
@@ -583,6 +639,7 @@ public enum CodebaseMotionImporter {
                     pts = nil
                 }
                 if let pts, !isTrivialLinear(pts) {
+                    tokenOrdinal += 1
                     let name = path.suffix(2).joined(separator: " ")
                     out.append(Candidate(
                         rawName: name.isEmpty ? nil : name,
@@ -590,7 +647,7 @@ public enum CodebaseMotionImporter {
                         bezier: pts,
                         spring: nil,
                         relativePath: relativePath,
-                        lineNumber: 1,
+                        lineNumber: tokenOrdinal,
                         priority: filePriority + 70,
                         notes: "Imported from design tokens"
                     ))
@@ -598,8 +655,8 @@ public enum CodebaseMotionImporter {
                 return
             }
 
-            for (key, value) in node {
-                if let child = value as? [String: Any] {
+            for key in node.keys.sorted() {
+                if let child = node[key] as? [String: Any] {
                     walk(child, path: path + [key])
                 }
             }
@@ -650,20 +707,57 @@ public enum CodebaseMotionImporter {
         return nil
     }
 
+    private static let labeledNumberRegexes: [String: NSRegularExpression] = {
+        let labels = ["stiffness", "damping", "mass", "velocity", "initialVelocity"]
+        var map: [String: NSRegularExpression] = [:]
+        for label in labels {
+            let pattern = #"\b"# + NSRegularExpression.escapedPattern(for: label) + #"\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+))"#
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                map[label] = regex
+            }
+        }
+        return map
+    }()
+
     private static func labeledNumber(_ label: String, in text: String) -> Double? {
-        let pattern = #"\b"# + NSRegularExpression.escapedPattern(for: label) + #"\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+))"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let regex: NSRegularExpression
+        if let cached = labeledNumberRegexes[label] {
+            regex = cached
+        } else {
+            let pattern = #"\b"# + NSRegularExpression.escapedPattern(for: label) + #"\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+))"#
+            guard let compiled = try? NSRegularExpression(pattern: pattern) else { return nil }
+            regex = compiled
+        }
         let ns = text as NSString
         guard let m = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
               m.numberOfRanges >= 2 else { return nil }
         return Double(ns.substring(with: m.range(at: 1)))
     }
 
-    private static func lineNumber(atUTF16Offset offset: Int, in text: NSString) -> Int {
-        let prefix = text.substring(to: min(offset, text.length))
-        return prefix.reduce(into: 1) { count, ch in
-            if ch == "\n" { count += 1 }
+    private static func utf16NewlineOffsets(in text: String) -> [Int] {
+        var offsets: [Int] = []
+        var idx = 0
+        for codeUnit in text.utf16 {
+            if codeUnit == 0x0A {
+                offsets.append(idx)
+            }
+            idx += 1
         }
+        return offsets
+    }
+
+    private static func lineNumber(atUTF16Offset offset: Int, newlineOffsets: [Int]) -> Int {
+        var lo = 0
+        var hi = newlineOffsets.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if newlineOffsets[mid] < offset {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo + 1
     }
 
     private static func isTrivialLinear(_ b: BezierControlPoints) -> Bool {
@@ -680,6 +774,18 @@ public enum CodebaseMotionImporter {
             score += 20
         }
         return score
+    }
+
+    private static func isBetter(_ a: Candidate, than b: Candidate) -> Bool {
+        let ra = rank(a)
+        let rb = rank(b)
+        if ra != rb { return ra > rb }
+        if a.relativePath != b.relativePath { return a.relativePath < b.relativePath }
+        if a.lineNumber != b.lineNumber { return a.lineNumber < b.lineNumber }
+        let na = a.rawName ?? ""
+        let nb = b.rawName ?? ""
+        if na != nb { return na < nb }
+        return a.mathKey < b.mathKey
     }
 
     // MARK: - Formatting & Deduplication

@@ -35,40 +35,68 @@ public final class MCPServer: @unchecked Sendable {
         }
     }
 
+    private static let supportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
+    private static let serverVersion = "0.2.0"
+
     /// Handle a single JSON-RPC request line (also directly unit-testable).
     public func handleMessageLine(_ line: String) -> String? {
         guard let data = line.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
             return encodeJSON([
                 "jsonrpc": "2.0",
                 "id": NSNull(),
                 "error": ["code": -32700, "message": "Parse error"]
             ])
         }
+        guard let json = parsed as? [String: Any] else {
+            return encodeJSON([
+                "jsonrpc": "2.0",
+                "id": NSNull(),
+                "error": ["code": -32600, "message": "Invalid Request"]
+            ])
+        }
 
-        let method = json["method"] as? String ?? ""
+        // Ignore incoming JSON-RPC responses (no method, carries result or error).
+        if json["method"] == nil && (json["result"] != nil || json["error"] != nil) {
+            return nil
+        }
+
         let id = json["id"]
-        let params = json["params"] as? [String: Any] ?? [:]
-
         // Notifications have no id and expect no response
         if id == nil {
             return nil
         }
 
+        guard let method = json["method"] as? String, !method.isEmpty else {
+            return encodeJSON([
+                "jsonrpc": "2.0",
+                "id": id!,
+                "error": ["code": -32600, "message": "Invalid Request"]
+            ])
+        }
+
+        let params = json["params"] as? [String: Any] ?? [:]
+
         switch method {
         case "initialize":
-            let clientVersion = params["protocolVersion"] as? String ?? "2024-11-05"
+            let requestedVersion = params["protocolVersion"] as? String
+            let negotiatedVersion: String
+            if let requestedVersion, Self.supportedProtocolVersions.contains(requestedVersion) {
+                negotiatedVersion = requestedVersion
+            } else {
+                negotiatedVersion = Self.supportedProtocolVersions.last ?? "2025-06-18"
+            }
             return encodeJSON([
                 "jsonrpc": "2.0",
                 "id": id!,
                 "result": [
-                    "protocolVersion": clientVersion,
+                    "protocolVersion": negotiatedVersion,
                     "capabilities": [
                         "tools": [:]
                     ],
                     "serverInfo": [
                         "name": "momo",
-                        "version": "0.1.0"
+                        "version": Self.serverVersion
                     ]
                 ]
             ])
@@ -112,7 +140,15 @@ public final class MCPServer: @unchecked Sendable {
         case "record_motion":
             let ctxStr = (args["context"] as? String ?? "card").lowercased()
             let ctx = StageContext(rawValue: ctxStr) ?? .card
-            let timeScale = (args["timeScale"] as? Double) ?? 1.0
+            let timeScale: Double
+            if let rawScale = args["timeScale"], !(rawScale is NSNull) {
+                guard let parsed = Self.jsonDouble(rawScale) else {
+                    return toolResult(id: id, text: "timeScale must be a positive number no greater than \(Int(MotionAnalyzer.maximumTimeScale))", isError: true)
+                }
+                timeScale = parsed
+            } else {
+                timeScale = 1.0
+            }
             guard timeScale > 0, timeScale <= MotionAnalyzer.maximumTimeScale else {
                 return toolResult(id: id, text: "timeScale must be a positive number no greater than \(Int(MotionAnalyzer.maximumTimeScale))", isError: true)
             }
@@ -128,7 +164,15 @@ public final class MCPServer: @unchecked Sendable {
             }
 
         case "list_takes":
-            let limit = (args["limit"] as? Int) ?? 15
+            let limit: Int
+            if let rawLimit = args["limit"], !(rawLimit is NSNull) {
+                guard let parsed = Self.jsonInt(rawLimit) else {
+                    return toolResult(id: id, text: "limit must be an integer", isError: true)
+                }
+                limit = max(0, min(500, parsed))
+            } else {
+                limit = 15
+            }
             let takes = takeStore.list(limit: limit)
             let compact: [[String: Any]] = takes.map { t in
                 [
@@ -137,7 +181,7 @@ public final class MCPServer: @unchecked Sendable {
                     "detectedKind": t.detectedKind.rawValue,
                     "selectedModel": t.selectedModel.rawValue,
                     "context": t.context.rawValue,
-                    "durationMs": round(t.timing.scaledDurationMs * 10) / 10,
+                    "durationMs": decimal(t.timing.scaledDurationMs, places: 1),
                     "summary": t.metrics.summary
                 ]
             }
@@ -170,11 +214,27 @@ public final class MCPServer: @unchecked Sendable {
                 return toolResult(id: id, text: "Invalid or missing frames array", isError: true)
             }
             let ctx = (args["context"] as? String).flatMap { StageContext(rawValue: $0.lowercased()) }
-            let timeScale = (args["timeScale"] as? Double) ?? 1.0
+            let timeScale: Double
+            if let rawScale = args["timeScale"], !(rawScale is NSNull) {
+                guard let parsed = Self.jsonDouble(rawScale) else {
+                    return toolResult(id: id, text: "timeScale must be a positive number no greater than \(Int(MotionAnalyzer.maximumTimeScale))", isError: true)
+                }
+                timeScale = parsed
+            } else {
+                timeScale = 1.0
+            }
             guard timeScale > 0, timeScale <= MotionAnalyzer.maximumTimeScale else {
                 return toolResult(id: id, text: "timeScale must be a positive number no greater than \(Int(MotionAnalyzer.maximumTimeScale))", isError: true)
             }
-            let aspectArg = args["padAspectRatio"] as? Double
+            let aspectArg: Double?
+            if let rawAspect = args["padAspectRatio"], !(rawAspect is NSNull) {
+                guard let parsed = Self.jsonDouble(rawAspect), parsed > 0 else {
+                    return toolResult(id: id, text: "padAspectRatio must be a positive number", isError: true)
+                }
+                aspectArg = parsed
+            } else {
+                aspectArg = nil
+            }
             let analyzedFrames: [TrackpadFrame]
             if let aspectArg, aspectArg > 0 {
                 analyzedFrames = frames.map {
@@ -287,7 +347,15 @@ public final class MCPServer: @unchecked Sendable {
             }
             let expanded = (rawPath as NSString).expandingTildeInPath
             let dryRun = (args["dryRun"] as? Bool) ?? false
-            let maxResults = max(1, min(100, (args["maxResults"] as? Int) ?? 40))
+            let maxResults: Int
+            if let rawMax = args["maxResults"], !(rawMax is NSNull) {
+                guard let parsed = Self.jsonInt(rawMax) else {
+                    return toolResult(id: id, text: "maxResults must be an integer", isError: true)
+                }
+                maxResults = max(1, min(100, parsed))
+            } else {
+                maxResults = 40
+            }
             do {
                 let report = try CodebaseMotionImporter.importDirectory(
                     at: URL(fileURLWithPath: expanded),
@@ -340,10 +408,11 @@ public final class MCPServer: @unchecked Sendable {
             "isBuiltIn": preset.isBuiltIn,
             "promptReference": preset.promptReference
         ]
-        if let durationMs = preset.durationMs {
-            payload["durationMs"] = decimal(durationMs, places: 1)
+        if preset.durationMs != nil {
+            payload["durationMs"] = decimal(preset.previewDurationMs, places: 1)
         }
-        if preset.model == .spring, let spring = preset.spring {
+        if preset.model == .spring, preset.spring != nil {
+            let spring = preset.sanitizedSpring
             let physics = SpringPhysics(spring)
             payload["spring"] = [
                 "stiffness": decimal(spring.stiffness),
@@ -355,7 +424,8 @@ public final class MCPServer: @unchecked Sendable {
                 "bounce": decimal(physics.bounce),
                 "settleDurationMs": decimal(physics.settleDurationMs(), places: 0)
             ]
-        } else if let bezier = preset.bezier {
+        } else if preset.bezier != nil {
+            let bezier = preset.sanitizedBezier
             payload["easing"] = [
                 "cubicBezier": [bezier.x1, bezier.y1, bezier.x2, bezier.y2].map { decimal($0) },
                 "css": bezier.css
@@ -440,10 +510,12 @@ public final class MCPServer: @unchecked Sendable {
         let dirStr = (args["direction"] as? String ?? defaultDir).lowercased()
         let direction = MotionRecipeDirection(rawValue: dirStr) ?? .up
 
-        func num(_ key: String) -> Double? {
-            if let d = args[key] as? Double { return d }
-            if let i = args[key] as? Int { return Double(i) }
-            return nil
+        func num(_ key: String) throws -> Double? {
+            guard let raw = args[key], !(raw is NSNull) else { return nil }
+            guard let value = Self.jsonDouble(raw) else {
+                throw PresetArguments.Invalid("\(key) must be a number")
+            }
+            return value
         }
 
         // Resolve curve either by referencing an existing preset name or explicit cubic-bezier
@@ -452,14 +524,26 @@ public final class MCPServer: @unchecked Sendable {
         var bezier: BezierFit? = nil
         var spring: SpringFit? = nil
 
-        if let arr = args["bezier"] as? [Any], arr.count == 4 {
-            let nums = arr.compactMap { ($0 as? Double) ?? ($0 as? Int).map(Double.init) }
-            if nums.count == 4 {
-                bezier = BezierFit(x1: nums[0], y1: nums[1], x2: nums[2], y2: nums[3], rmse: 0, rSquared: 1.0)
+        if let rawBezier = args["bezier"], !(rawBezier is NSNull) {
+            guard let arr = rawBezier as? [Any], arr.count == 4 else {
+                throw PresetArguments.Invalid("bezier must be an array of 4 numbers [x1, y1, x2, y2]")
             }
-        } else if let cssStr = args["cubicBezier"] as? String,
-                  let parsed = BezierControlPoints.parse(cssStr) {
-            bezier = BezierFit(x1: parsed.x1, y1: parsed.y1, x2: parsed.x2, y2: parsed.y2, rmse: 0, rSquared: 1.0)
+            let nums = arr.compactMap { Self.jsonDouble($0) }
+            guard nums.count == 4 else {
+                throw PresetArguments.Invalid("bezier must contain 4 finite numbers [x1, y1, x2, y2]")
+            }
+            let points = BezierControlPoints(x1: nums[0], y1: nums[1], x2: nums[2], y2: nums[3])
+            guard points.isValid else {
+                throw PresetArguments.Invalid("Not a valid cubic-bezier. Expected four numbers with x1 and x2 between 0 and 1, and y1 and y2 between -5 and 5")
+            }
+            bezier = points.fit
+        } else if let rawCSS = args["cubicBezier"], !(rawCSS is NSNull) {
+            guard let cssStr = rawCSS as? String,
+                  let parsed = BezierControlPoints.parse(cssStr),
+                  parsed.isValid else {
+                throw PresetArguments.Invalid("Not a valid cubic-bezier string")
+            }
+            bezier = parsed.fit
         } else if let requestedCurveName, !requestedCurveName.isEmpty,
                   let match = presetStore.allPresets().first(where: { PresetStore.key($0.name) == PresetStore.key(requestedCurveName) }) {
             resolvedCurveName = match.name
@@ -473,12 +557,12 @@ public final class MCPServer: @unchecked Sendable {
 
         let defaultDuration: Double = role == .exit ? 180 : (subject == .button ? 160 : (subject == .list ? 360 : 320))
         let defaultStep: Double? = subject == .list ? 100 : (subject == .grid || subject == .text ? 55 : nil)
-        let stepMs = num("staggerMs") ?? defaultStep
+        let stepMs = try num("staggerMs") ?? defaultStep
         let staggerSpec: StaggerSpec?
         if let stepMs, stepMs > 0 {
             let order = (args["staggerOrder"] as? String).flatMap { StaggerOrder(rawValue: $0) } ?? .reading
             let capStrategy = (args["capStrategy"] as? String).flatMap { StaggerCapStrategy(rawValue: $0) } ?? .compress
-            let maxCap = num("maxTotalDelayMs") ?? max(stepMs, subject == .list ? 600 : 420)
+            let maxCap = try num("maxTotalDelayMs") ?? max(stepMs, subject == .list ? 600 : 420)
             staggerSpec = StaggerSpec(stepMs: stepMs, maxTotalDelayMs: maxCap, order: order, capStrategy: capStrategy)
         } else {
             staggerSpec = nil
@@ -497,23 +581,49 @@ public final class MCPServer: @unchecked Sendable {
             curveName: resolvedCurveName,
             bezier: bezier,
             spring: spring,
-            durationMs: num("durationMs") ?? defaultDuration,
+            durationMs: try num("durationMs") ?? defaultDuration,
             stagger: staggerSpec,
-            offsetPx: num("offsetPx") ?? defaultOffset,
-            fromOpacity: num("fromOpacity") ?? ((role == .exit || role == .emphasis || role == .transition) ? 1 : 0),
-            toOpacity: num("toOpacity") ?? (role == .exit ? 0 : (role == .emphasis ? 0.86 : 1)),
-            fromScale: num("fromScale") ?? (subject == .modal ? 0.94 : (subject == .grid || subject == .toast ? 0.96 : 1)),
-            toScale: num("toScale") ?? (role == .exit ? 0.98 : (subject == .button ? 0.96 : 1)),
-            blurPx: num("blurPx"),
+            offsetPx: try num("offsetPx") ?? defaultOffset,
+            fromOpacity: try num("fromOpacity") ?? ((role == .exit || role == .emphasis || role == .transition) ? 1 : 0),
+            toOpacity: try num("toOpacity") ?? (role == .exit ? 0 : (role == .emphasis ? 0.86 : 1)),
+            fromScale: try num("fromScale") ?? (subject == .modal ? 0.94 : (subject == .grid || subject == .toast ? 0.96 : 1)),
+            toScale: try num("toScale") ?? (role == .exit ? 0.98 : (subject == .button ? 0.96 : 1)),
+            blurPx: try num("blurPx"),
             clippedMask: (args["clippedMask"] as? Bool) ?? (subject == .text || subject == .sheet),
             notes: args["notes"] as? String,
             source: args["source"] as? String
         )
     }
 
+    private static func isJSONBoolean(_ value: Any) -> Bool {
+        guard let number = value as? NSNumber else { return false }
+        return CFGetTypeID(number) == CFBooleanGetTypeID()
+    }
+
+    private static func jsonDouble(_ value: Any?) -> Double? {
+        guard let value, !isJSONBoolean(value) else { return nil }
+        if let d = value as? Double { return d.isFinite ? d : nil }
+        if let i = value as? Int { return Double(i) }
+        return nil
+    }
+
+    private static func jsonInt(_ value: Any?) -> Int? {
+        guard let value, !isJSONBoolean(value) else { return nil }
+        if let i = value as? Int { return i }
+        if let d = value as? Double, d.isFinite, d.rounded() == d,
+           d >= Double(Int.min), d <= Double(Int.max) {
+            return Int(d)
+        }
+        return nil
+    }
+
     /// Rounded decimal that serializes as `0.36` rather than `0.35999999999999999`.
-    private func decimal(_ value: Double, places: Int = 4) -> NSDecimalNumber {
-        NSDecimalNumber(string: String(format: "%.\(places)f", value), locale: Locale(identifier: "en_US_POSIX"))
+    /// Non-finite values return `NSNull()` so `JSONSerialization` never throws an exception.
+    private func decimal(_ value: Double, places: Int = 4) -> Any {
+        guard value.isFinite else { return NSNull() }
+        let normalized = value == 0 ? 0.0 : value
+        let dec = NSDecimalNumber(string: String(format: "%.\(places)f", normalized), locale: Locale(identifier: "en_US_POSIX"))
+        return dec == NSDecimalNumber.notANumber ? NSNull() : dec
     }
 
     private func prettyJSON(_ object: Any) -> String {

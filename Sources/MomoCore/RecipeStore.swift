@@ -732,8 +732,7 @@ public final class RecipeStore: @unchecked Sendable {
         if let fileURL {
             self.fileURL = fileURL
         } else {
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            self.fileURL = home.appendingPathComponent(".momo/recipes.json", isDirectory: false)
+            self.fileURL = MomoPaths.momoDirectory.appendingPathComponent("recipes.json", isDirectory: false)
         }
     }
 
@@ -932,13 +931,12 @@ public final class RecipeStore: @unchecked Sendable {
         )
     ]
 
-    /// Load recipes, seeding starter favorites on first run if the file does not exist yet.
+    /// Load recipes, seeding starter favorites on first run inside the file lock if the file does not exist yet.
     public func allRecipes() -> [MotionRecipe] {
-        if !FileManager.default.fileExists(atPath: fileURL.path) {
-            try? writeRecipes(Self.defaultStarterRecipes)
-            return Self.defaultStarterRecipes
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            return (try? readRecipes()) ?? Self.defaultStarterRecipes
         }
-        return (try? readRecipes()) ?? Self.defaultStarterRecipes
+        return (try? seedIfMissing()) ?? Self.defaultStarterRecipes
     }
 
     public func readRecipes() throws -> [MotionRecipe] {
@@ -1022,12 +1020,23 @@ public final class RecipeStore: @unchecked Sendable {
         return id
     }
 
-    private func writeRecipes(_ recipes: [MotionRecipe]) throws {
+    private func seedIfMissing() throws -> [MotionRecipe] {
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let lockPath = directory.appendingPathComponent(".\(fileURL.lastPathComponent).lock").path
+        let lock = open(lockPath, O_CREAT | O_RDWR, 0o644)
+        if lock >= 0 { flock(lock, LOCK_EX) }
+        defer { if lock >= 0 { close(lock) } }
+
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            return try readRecipes()
+        }
+        let starter = Self.defaultStarterRecipes
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(recipes).write(to: fileURL, options: .atomic)
+        try encoder.encode(starter).write(to: fileURL, options: .atomic)
+        return starter
     }
 
     private func mutate<Result>(_ change: (inout [MotionRecipe]) throws -> Result) throws -> Result {

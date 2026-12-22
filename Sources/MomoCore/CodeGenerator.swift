@@ -28,8 +28,9 @@ public enum CodeGenerator {
             if !tracks.isEmpty { return playback(tracks, aspect: timing.padAspectRatio) }
         }
 
-        let durMs = Int(round(timing.scaledDurationMs))
-        let durSec = timing.scaledDurationMs / 1000.0
+        let safeScaledMs = timing.scaledDurationMs.isFinite ? max(1.0, timing.scaledDurationMs) : 320.0
+        let durMs = MotionAnalysis.safeRoundedInt(safeScaledMs, fallback: 320)
+        let durSec = safeScaledMs / 1000.0
         let b = fits.bezier
         let s = fits.spring
         let bn = fits.bounce
@@ -45,8 +46,8 @@ public enum CodeGenerator {
         case .spring:
             // Every export plays the fitted spring, the same one the app previews. CSS and After Effects
             // have no spring with launch velocity, so they get it as keyframes that run until it rests.
-            let played = ScalarPhysics.springKeyframes(s, durationMs: timing.scaledDurationMs)
-            let playedMs = Int(round(played.durationMs))
+            let played = ScalarPhysics.springKeyframes(s, durationMs: safeScaledMs)
+            let playedMs = MotionAnalysis.safeRoundedInt(played.durationMs, fallback: durMs)
             let mass = ScalarPhysics.number(s.mass, 2)
             let stiffness = ScalarPhysics.number(s.stiffness, 2)
             let damping = ScalarPhysics.number(s.damping, 2)
@@ -412,7 +413,9 @@ public enum CodeGenerator {
     }
 
     private static func number(_ value: Double) -> String {
-        String(format: "%.5f", value)
+        guard value.isFinite else { return "0.00000" }
+        let clean = (value == 0 || abs(value) < 0.000005) ? 0.0 : value
+        return String(format: "%.5f", clean)
     }
 
     private static func percent(_ value: Double) -> String {
@@ -480,6 +483,6 @@ public enum CodeGenerator {
         let lines = keyframes.map { kf in
             String(format: "prop.setValueAtTime(t0 + %.4f, startVal + delta * %.4f);", kf.t * durationSec, kf.value)
         }.joined(separator: "\n")
-        return "// After Effects ExtendScript (\(keyframes.count) keyframes, \(Int(round(durationSec * 1000)))ms)\n" + lines
+        return "// After Effects ExtendScript (\(keyframes.count) keyframes, \(MotionAnalysis.safeRoundedInt(durationSec * 1000))ms)\n" + lines
     }
 }

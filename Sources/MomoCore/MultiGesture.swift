@@ -10,7 +10,7 @@ enum MultiGesture {
         let progress: [CurvePoint]
     }
 
-    struct Contact {
+    struct Contact: Sendable {
         // Preserve capture fractions for playback and edge tests. Use pad
         // heights for distances, directions and movement windows.
         let samples: [TouchSample]
@@ -904,7 +904,8 @@ enum MultiGesture {
             if $0.contact.id != $1.contact.id { return $0.contact.id < $1.contact.id }
             return $0.contact.start < $1.contact.start
         }
-        let tracks = ordered.enumerated().map { index, window in
+        @Sendable
+        func buildTrack(index: Int, window: (contact: Contact, onset: Double, end: Double)) -> FingerTrackSummary {
             let contact = window.contact
             let duration = window.end - window.onset
             let onset = (window.onset - start) * timeScale
@@ -936,6 +937,19 @@ enum MultiGesture {
                 bezier: CurveFitters.fitBezier(to: travel),
                 keyframes: indices.map { sampled[$0] }, sampled: sampled
             )
+        }
+
+        let tracks: [FingerTrackSummary]
+        if ordered.count > 1 {
+            let slots = ParallelSlotStorage<FingerTrackSummary?>(repeating: nil, count: ordered.count)
+            DispatchQueue.concurrentPerform(iterations: ordered.count) { index in
+                slots[index] = buildTrack(index: index, window: ordered[index])
+            }
+            tracks = slots.toArray().compactMap { $0 }
+        } else {
+            tracks = ordered.enumerated().map { index, window in
+                buildTrack(index: index, window: window)
+            }
         }
         let delays = tracks.map(\.onsetMs)
         return MultiObjectFit(

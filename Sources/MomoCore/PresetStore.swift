@@ -15,9 +15,16 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
     public let source: String?
     public let notes: String?
 
+    public static let validDurationRange: ClosedRange<Double> = 1.0...60_000.0
+
+    public static func clampedDurationMs(_ value: Double?) -> Double {
+        guard let value, value.isFinite else { return 320.0 }
+        return min(validDurationRange.upperBound, max(validDurationRange.lowerBound, value))
+    }
+
     /// Duration used for preview playback and analytic sampling when the curve has no baked-in duration.
     public var previewDurationMs: Double {
-        durationMs ?? 320.0
+        Self.clampedDurationMs(durationMs)
     }
 
     /// True when this preset is a pure timing curve without a baked-in duration.
@@ -25,12 +32,79 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
         model == .bezier && durationMs == nil
     }
 
+    static func sanitizeBezier(_ b: BezierFit) -> BezierFit {
+        let pts = BezierControlPoints(x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2)
+        if pts.isValid, b.rmse.isFinite, b.rSquared.isFinite {
+            return b
+        }
+        let x1 = b.x1.isFinite ? min(1.0, max(0.0, b.x1)) : 0.22
+        let y1 = b.y1.isFinite ? min(BezierControlPoints.yRange.upperBound, max(BezierControlPoints.yRange.lowerBound, b.y1)) : 1.0
+        let x2 = b.x2.isFinite ? min(1.0, max(0.0, b.x2)) : 0.36
+        let y2 = b.y2.isFinite ? min(BezierControlPoints.yRange.upperBound, max(BezierControlPoints.yRange.lowerBound, b.y2)) : 1.0
+        return BezierControlPoints(x1: x1, y1: y1, x2: x2, y2: y2).fit
+    }
+
+    static func sanitizeSpring(_ s: SpringFit) -> SpringFit {
+        let physics = SpringPhysics(s)
+        if physics.isValid,
+           s.dampingRatio.isFinite, s.response.isFinite, s.bounce.isFinite,
+           s.rmse.isFinite, s.rSquared.isFinite {
+            return s
+        }
+        let mass = s.mass.isFinite ? min(100.0, max(0.05, s.mass)) : 1.0
+        let stiffness = s.stiffness.isFinite ? min(20_000.0, max(1.0, s.stiffness)) : 360.0
+        let damping = s.damping.isFinite ? min(2_000.0, max(0.1, s.damping)) : 28.0
+        let velocity = s.initialVelocity.isFinite ? min(1_000.0, max(-1_000.0, s.initialVelocity)) : 0.0
+        return SpringPhysics(mass: mass, stiffness: stiffness, damping: damping, initialVelocity: velocity).fit
+    }
+
+    var sanitizedBezier: BezierFit {
+        bezier.map(Self.sanitizeBezier) ?? BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, rmse: 0, rSquared: 1.0)
+    }
+
+    var sanitizedSpring: SpringFit {
+        spring.map(Self.sanitizeSpring) ?? SpringPhysics(mass: 1.0, stiffness: 360, damping: 28).fit
+    }
+
     /// Human-readable 1-line prompt reference; pure easing presets omit duration.
     public var promptReference: String {
-        if isDurationFree, let b = bezier {
+        if model == .spring {
+            let s = sanitizedSpring
+            let dur = MotionAnalysis.safeRoundedInt(previewDurationMs, fallback: 320)
+            let detail = String(
+                format: "Spring stiffness=%.2f damping=%.2f initialVelocity=%.2f",
+                s.stiffness, s.damping, s.initialVelocity
+            )
+            return "[motion: \(detail) \(dur)ms | id:\(id)]"
+        }
+        let b = sanitizedBezier
+        if isDurationFree {
             return "[motion: \(family) \(b.css) | id:\(id)]"
         }
-        return toAnalysis().promptReference
+        let dur = MotionAnalysis.safeRoundedInt(previewDurationMs, fallback: 320)
+        return "[motion: \(b.family) \(b.css) \(dur)ms | id:\(id)]"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, family, model, durationMs, bezier, spring, isBuiltIn, source, notes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.family = try c.decode(String.self, forKey: .family)
+        self.model = try c.decode(FitModel.self, forKey: .model)
+        if let rawDuration = try c.decodeIfPresent(Double.self, forKey: .durationMs) {
+            self.durationMs = Self.clampedDurationMs(rawDuration)
+        } else {
+            self.durationMs = nil
+        }
+        self.bezier = (try c.decodeIfPresent(BezierFit.self, forKey: .bezier)).map(Self.sanitizeBezier)
+        self.spring = (try c.decodeIfPresent(SpringFit.self, forKey: .spring)).map(Self.sanitizeSpring)
+        self.isBuiltIn = try c.decodeIfPresent(Bool.self, forKey: .isBuiltIn) ?? false
+        self.source = try c.decodeIfPresent(String.self, forKey: .source)
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes)
     }
 
     public init(
@@ -77,21 +151,12 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
     public func toAnalysis(context: StageContext = .card) -> MotionAnalysis {
         let effectiveDurationMs = previewDurationMs
         let durSec = max(0.08, effectiveDurationMs / 1000.0)
-        let bFit = bezier ?? BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, rmse: 0, rSquared: 1.0)
-        let sFit = spring ?? SpringFit(
-            mass: 1.0,
-            stiffness: 360,
-            damping: 28,
-            initialVelocity: 0,
-            dampingRatio: 28.0 / (2.0 * sqrt(360.0)),
-            response: (2.0 * Double.pi) / sqrt(360.0),
-            bounce: max(-0.5, min(0.85, 1.0 - 28.0 / (2.0 * sqrt(360.0)))),
-            rmse: 0,
-            rSquared: 1.0
-        )
+        let bFit = sanitizedBezier
+        let sFit = sanitizedSpring
 
         // Stiff, lightly damped springs oscillate many times before settling: keep at least 16 samples per cycle
-        let cycles = model == .spring ? durSec / max(0.01, SpringPhysics(sFit).response) : 0
+        let rawCycles = model == .spring ? durSec / max(0.01, SpringPhysics(sFit).response) : 0
+        let cycles = rawCycles.isFinite ? max(0.0, min(100.0, rawCycles)) : 0.0
         let steps = max(64, min(320, Int(cycles * 16.0) + 1))
         var points: [CurvePoint] = []
         points.reserveCapacity(steps)
@@ -146,12 +211,15 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
         }
 
         let summary: String
+        let roundedMs = MotionAnalysis.safeRoundedInt(effectiveDurationMs, fallback: 320)
         if model == .spring {
-            summary = "\(name) (\(family)) / \(Int(round(effectiveDurationMs))) ms / stiffness \(Int(round(sFit.stiffness))), damping \(Int(round(sFit.damping)))"
+            let kInt = MotionAnalysis.safeRoundedInt(sFit.stiffness, fallback: 360)
+            let cInt = MotionAnalysis.safeRoundedInt(sFit.damping, fallback: 28)
+            summary = "\(name) (\(family)) / \(roundedMs) ms / stiffness \(kInt), damping \(cInt)"
         } else if isDurationFree {
             summary = "\(name) (\(family)) / \(bFit.css)"
         } else {
-            summary = "\(name) (\(family)) / \(Int(round(effectiveDurationMs))) ms / \(bFit.css)"
+            summary = "\(name) (\(family)) / \(roundedMs) ms / \(bFit.css)"
         }
 
         let metrics = MotionMetrics(
@@ -201,7 +269,7 @@ public struct MotionPreset: Codable, Sendable, Equatable, Identifiable {
 
         return MotionAnalysis(
             id: id,
-            createdAt: ISO8601DateFormatter().string(from: Date()),
+            createdAt: MomoPaths.iso8601String(),
             detectedKind: kind,
             recommendedModel: model,
             selectedModel: model,
@@ -310,8 +378,8 @@ public struct PresetStore: Sendable {
         if let url = fileURL {
             self.fileURL = url
         } else {
-            self.fileURL = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".momo/presets.json")
+            self.fileURL = MomoPaths.momoDirectory
+                .appendingPathComponent("presets.json")
         }
     }
 
@@ -478,6 +546,67 @@ public struct PresetStore: Sendable {
             let saved = preset.stored(id: id)
             presets.insert(saved, at: 0)
             return (saved, true)
+        }
+    }
+
+    /// Batch-insert or update multiple custom presets in a single locked atomic write,
+    /// prepending newly created presets in the order supplied.
+    @discardableResult
+    public func upsertAll(_ incoming: [MotionPreset]) throws -> [MotionPreset] {
+        guard !incoming.isEmpty else { return [] }
+        for preset in incoming {
+            let nameKey = Self.key(preset.name)
+            guard !nameKey.isEmpty else { throw PresetStoreError.emptyName }
+            guard !Self.builtInPresets.contains(where: { $0.id == preset.id }) else {
+                throw PresetStoreError.builtIn(preset.id)
+            }
+        }
+
+        return try mutate { presets in
+            var toPrepend: [MotionPreset] = []
+            var savedResults: [MotionPreset] = []
+            savedResults.reserveCapacity(incoming.count)
+            var takenIds = Set(presets.map(\.id))
+
+            for preset in incoming {
+                let nameKey = Self.key(preset.name)
+                if !preset.id.isEmpty, let byId = presets.firstIndex(where: { $0.id == preset.id }) {
+                    if presets.enumerated().contains(where: { $0.offset != byId && Self.key($0.element.name) == nameKey })
+                        || toPrepend.contains(where: { Self.key($0.name) == nameKey }) {
+                        throw PresetStoreError.nameInUse(preset.name)
+                    }
+                    let updated = preset.stored(id: preset.id, replacing: presets[byId])
+                    presets[byId] = updated
+                    savedResults.append(updated)
+                } else if !preset.id.isEmpty, let byId = toPrepend.firstIndex(where: { $0.id == preset.id }) {
+                    if presets.contains(where: { Self.key($0.name) == nameKey })
+                        || toPrepend.enumerated().contains(where: { $0.offset != byId && Self.key($0.element.name) == nameKey }) {
+                        throw PresetStoreError.nameInUse(preset.name)
+                    }
+                    let updated = preset.stored(id: preset.id, replacing: toPrepend[byId])
+                    toPrepend[byId] = updated
+                    savedResults.append(updated)
+                } else if let byName = presets.firstIndex(where: { Self.key($0.name) == nameKey }) {
+                    let updated = preset.stored(id: presets[byName].id, replacing: presets[byName])
+                    presets[byName] = updated
+                    savedResults.append(updated)
+                } else if let byName = toPrepend.firstIndex(where: { Self.key($0.name) == nameKey }) {
+                    let updated = preset.stored(id: toPrepend[byName].id, replacing: toPrepend[byName])
+                    toPrepend[byName] = updated
+                    savedResults.append(updated)
+                } else {
+                    let id = preset.id.isEmpty ? Self.newId(for: preset.name, taken: takenIds) : preset.id
+                    takenIds.insert(id)
+                    let saved = preset.stored(id: id)
+                    toPrepend.append(saved)
+                    savedResults.append(saved)
+                }
+            }
+
+            if !toPrepend.isEmpty {
+                presets.insert(contentsOf: toPrepend, at: 0)
+            }
+            return savedResults
         }
     }
 

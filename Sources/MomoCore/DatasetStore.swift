@@ -77,7 +77,7 @@ public struct LabeledCapture: Codable, Sendable, Identifiable {
 
     public init(
         id: String = MotionAnalyzer.generateShortTakeId(),
-        recordedAt: String = ISO8601DateFormatter().string(from: Date()),
+        recordedAt: String = MomoPaths.iso8601String(),
         label: CaptureLabel,
         note: String = "",
         frames: [TrackpadFrame]
@@ -694,20 +694,39 @@ struct FreeformQualityGate {
     /// RMS distance between a model and its reference at the reference's own timestamps, in pad units.
     private static func rmsError(_ model: [PathKeyframe2D], _ reference: [PathKeyframe2D]) -> Double {
         guard model.count >= 2, reference.count >= 2 else { return .nan }
-        let sum = reference.reduce(0.0) { total, point in
-            let dx = interpolate(model, atMs: point.tMs, \.x) - point.x
-            let dy = interpolate(model, atMs: point.tMs, \.y) - point.y
-            return total + dx * dx + dy * dy
+        var sum = 0.0
+        for point in reference {
+            let (mx, my) = interpolateXY(model, atMs: point.tMs)
+            let dx = mx - point.x
+            let dy = my - point.y
+            sum += dx * dx + dy * dy
         }
         return sqrt(sum / Double(reference.count))
     }
 
-    private static func interpolate(_ points: [PathKeyframe2D], atMs tMs: Double, _ value: (PathKeyframe2D) -> Double) -> Double {
-        interpolate(points.map(\.tMs), points.map(value), at: tMs)
+    private static func interpolateXY(_ points: [PathKeyframe2D], atMs tMs: Double) -> (Double, Double) {
+        guard let next = points.firstIndex(where: { $0.tMs >= tMs }) else {
+            guard let last = points.last else { return (.nan, .nan) }
+            return (last.x, last.y)
+        }
+        guard next > 0 else { return (points[0].x, points[0].y) }
+        let a = points[next - 1]
+        let b = points[next]
+        let u = (tMs - a.tMs) / max(1e-9, b.tMs - a.tMs)
+        return (a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u)
     }
 
     private static func interpolate(_ points: [TransformKeyframe], atMs tMs: Double, _ value: (TransformKeyframe) -> Double) -> Double {
-        interpolate(points.map(\.tMs), points.map(value), at: tMs)
+        guard let next = points.firstIndex(where: { $0.tMs >= tMs }) else {
+            return points.last.map(value) ?? .nan
+        }
+        guard next > 0 else { return value(points[0]) }
+        let a = points[next - 1]
+        let b = points[next]
+        let va = value(a)
+        let vb = value(b)
+        let u = (tMs - a.tMs) / max(1e-9, b.tMs - a.tMs)
+        return va + (vb - va) * u
     }
 
     private static func interpolate(_ times: [Double], _ values: [Double], at tMs: Double) -> Double {

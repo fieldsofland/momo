@@ -56,9 +56,30 @@ public struct MomoPreferences: Equatable, Sendable {
     }
 }
 
+/// Shared path and timestamp helpers honoring `HOME` environment overrides.
+public enum MomoPaths {
+    public static var homeDirectory: URL {
+        if let envHome = ProcessInfo.processInfo.environment["HOME"], !envHome.isEmpty {
+            return URL(fileURLWithPath: envHome, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    public static var momoDirectory: URL {
+        homeDirectory.appendingPathComponent(".momo", isDirectory: true)
+    }
+
+    /// Fast, thread-safe ISO-8601 timestamp matching `ISO8601DateFormatter().string(from:)`.
+    public static func iso8601String(from date: Date = Date()) -> String {
+        date.formatted(.iso8601)
+    }
+}
+
 /// All settings share one JSON object. Preserve unknown fields, including non-string values.
 public enum MomoConfig {
-    public static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".momo/config.json")
+    public static var url: URL {
+        MomoPaths.momoDirectory.appendingPathComponent("config.json")
+    }
     private static let lock = NSLock()
 
     fileprivate static func read(from url: URL) throws -> [String: Any] {

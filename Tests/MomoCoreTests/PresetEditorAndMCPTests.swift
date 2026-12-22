@@ -534,4 +534,194 @@ final class PresetEditorAndMCPTests: XCTestCase {
             XCTAssertNil(saved["itemCount"])
         }
     }
+
+    // MARK: - Hardening & Regression Tests
+
+    func testListTakesHandlesNegativeAndZeroLimits() throws {
+        let takeStore = TakeStore(directory: directory.appendingPathComponent("takes"))
+        let sample = PresetStore.builtInPresets[0].toAnalysis()
+        _ = try takeStore.save(sample)
+
+        XCTAssertTrue(takeStore.list(limit: -1).isEmpty)
+        XCTAssertTrue(takeStore.list(limit: 0).isEmpty)
+        XCTAssertEqual(takeStore.list(limit: 5).count, 1)
+
+        let negResult = try XCTUnwrap(callJSON("list_takes", ["limit": -1]) as? [[String: Any]])
+        XCTAssertTrue(negResult.isEmpty)
+        let zeroResult = try XCTUnwrap(callJSON("list_takes", ["limit": 0]) as? [[String: Any]])
+        XCTAssertTrue(zeroResult.isEmpty)
+    }
+
+    func testTakeStoreRejectsPathTraversalIds() throws {
+        let takesDir = directory.appendingPathComponent("takes", isDirectory: true)
+        try FileManager.default.createDirectory(at: takesDir, withIntermediateDirectories: true)
+        let takeStore = TakeStore(directory: takesDir)
+
+        // Write a valid MotionAnalysis JSON in the parent directory as presets.json
+        let analysis = PresetStore.builtInPresets[0].toAnalysis()
+        let encoded = try JSONEncoder().encode(analysis)
+        try encoded.write(to: directory.appendingPathComponent("presets.json"))
+
+        XCTAssertNil(try? takeStore.load(id: "../presets"))
+        XCTAssertNil(try? takeStore.load(id: ""))
+        XCTAssertNil(try? takeStore.load(id: "sub/take"))
+        XCTAssertNil(try? takeStore.load(id: ".."))
+        XCTAssertTrue(try call("get_take", ["id": "../presets"]).isError)
+    }
+
+    func testMomoPathsRespectsHomeOverride() throws {
+        let originalHome = ProcessInfo.processInfo.environment["HOME"]
+        let sandbox = directory.appendingPathComponent("sandbox-home", isDirectory: true)
+        setenv("HOME", sandbox.path, 1)
+        defer {
+            if let originalHome {
+                setenv("HOME", originalHome, 1)
+            } else {
+                unsetenv("HOME")
+            }
+        }
+
+        XCTAssertEqual(MomoPaths.homeDirectory.standardizedFileURL.path, sandbox.standardizedFileURL.path)
+        XCTAssertEqual(MomoConfig.url.standardizedFileURL.path, sandbox.appendingPathComponent(".momo/config.json").standardizedFileURL.path)
+        XCTAssertEqual(PresetStore().fileURL.standardizedFileURL.path, sandbox.appendingPathComponent(".momo/presets.json").standardizedFileURL.path)
+        XCTAssertEqual(RecipeStore().fileURL.standardizedFileURL.path, sandbox.appendingPathComponent(".momo/recipes.json").standardizedFileURL.path)
+        XCTAssertEqual(TakeStore().directory.standardizedFileURL.path, sandbox.appendingPathComponent(".momo/takes").standardizedFileURL.path)
+    }
+
+    func testMalformedHandEditedPresetsJSONDoesNotCrash() throws {
+        let malformed = """
+        [
+          {
+            "id": "custom_overflow_spring",
+            "name": "Overflow Spring",
+            "family": "Spring",
+            "model": "spring",
+            "durationMs": 1e300,
+            "isBuiltIn": false,
+            "spring": {
+              "mass": 1.0,
+              "stiffness": -5,
+              "damping": 20,
+              "initialVelocity": 0,
+              "dampingRatio": 0.5,
+              "response": 0.4,
+              "bounce": 0.5,
+              "rmse": 0,
+              "rSquared": 1
+            }
+          },
+          {
+            "id": "custom_bad_bezier",
+            "name": "Bad Bezier",
+            "family": "Ease Out",
+            "model": "bezier",
+            "durationMs": 1e300,
+            "isBuiltIn": false,
+            "bezier": {
+              "x1": 99.0,
+              "y1": 1e200,
+              "x2": -5.0,
+              "y2": 1.0,
+              "family": "Ease Out",
+              "rmse": 0,
+              "rSquared": 1,
+              "css": "cubic-bezier(99.00, 1.00, -5.00, 1.00)"
+            }
+          }
+        ]
+        """
+        try Data(malformed.utf8).write(to: store.fileURL)
+
+        let loaded = try store.readUserPresets()
+        XCTAssertEqual(loaded.count, 2)
+        for preset in loaded {
+            XCTAssertTrue((1.0...60_000.0).contains(preset.previewDurationMs))
+            let analysis = preset.toAnalysis()
+            XCTAssertTrue(analysis.timing.scaledDurationMs.isFinite)
+            XCTAssertFalse(analysis.promptReference.isEmpty)
+        }
+
+        // Also test an in-memory unvalidated preset directly
+        let inMemoryBad = MotionPreset(
+            id: "mem_bad",
+            name: "Mem Bad",
+            family: "Spring",
+            model: .spring,
+            durationMs: 1e300,
+            spring: SpringFit(
+                mass: -1, stiffness: -5, damping: -2, initialVelocity: .nan,
+                dampingRatio: .nan, response: .infinity, bounce: .nan, rmse: 0, rSquared: 1
+            )
+        )
+        let inMemAnalysis = inMemoryBad.toAnalysis()
+        XCTAssertTrue(inMemAnalysis.timing.scaledDurationMs.isFinite)
+
+        // MCP list_presets must succeed and return valid JSON
+        let listed = try XCTUnwrap(callJSON("list_presets") as? [[String: Any]])
+        XCTAssertTrue(listed.contains { ($0["id"] as? String) == "custom_overflow_spring" })
+        XCTAssertTrue(listed.contains { ($0["id"] as? String) == "custom_bad_bezier" })
+    }
+
+    func testMCPProtocolHardeningAndBooleanRejection() throws {
+        // Unsupported protocol version falls back to latest supported & reports 0.2.0
+        let initResult = try request("initialize", ["protocolVersion": "1999-01-01"])
+        XCTAssertEqual(initResult["protocolVersion"] as? String, "2025-06-18")
+        let serverInfo = try XCTUnwrap(initResult["serverInfo"] as? [String: Any])
+        XCTAssertEqual(serverInfo["version"] as? String, "0.2.0")
+
+        // Supported version is echoed
+        let initSupported = try request("initialize", ["protocolVersion": "2024-11-05"])
+        XCTAssertEqual(initSupported["protocolVersion"] as? String, "2024-11-05")
+
+        // JSON array (valid JSON, non-object) returns -32600 Invalid Request
+        let arrayReply = try XCTUnwrap(server.handleMessageLine("[1, 2, 3]"))
+        let arrayJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(arrayReply.utf8)) as? [String: Any])
+        let arrayErr = try XCTUnwrap(arrayJSON["error"] as? [String: Any])
+        XCTAssertEqual(arrayErr["code"] as? Int, -32600)
+
+        // Incoming JSON-RPC response from client (no method, has result or error) returns nil
+        XCTAssertNil(server.handleMessageLine(#"{"jsonrpc":"2.0","id":7,"result":{}}"#))
+        XCTAssertNil(server.handleMessageLine(#"{"jsonrpc":"2.0","id":8,"error":{"code":-32000,"message":"err"}}"#))
+
+        // JSON booleans must be rejected where numbers are expected
+        XCTAssertTrue(try call("list_takes", ["limit": true]).isError)
+        XCTAssertTrue(try call("record_motion", ["timeScale": true]).isError)
+        XCTAssertTrue(try call("analyze_motion", ["frames": [], "timeScale": true]).isError)
+        XCTAssertTrue(try call("add_preset", ["name": "Bool Spring", "stiffness": true, "damping": 20]).isError)
+        XCTAssertTrue(try call("add_preset", ["name": "Bool Bezier", "bezier": [true, 0, 0.5, 1]]).isError)
+        XCTAssertTrue(try call("add_recipe", ["name": "Bool Dur", "durationMs": true]).isError)
+
+        // add_recipe must reject invalid or non-numeric bezier arrays instead of silently falling back
+        XCTAssertTrue(try call("add_recipe", ["name": "Bad Bezier Range", "bezier": [1.5, 0, 0.5, 1]]).isError)
+        XCTAssertTrue(try call("add_recipe", ["name": "Bad Bezier Type", "bezier": ["a", "b", "c", "d"]]).isError)
+        XCTAssertTrue(try call("add_recipe", ["name": "Bad Bezier Bool", "bezier": [true, 0, 0.5, 1]]).isError)
+        XCTAssertTrue(try call("add_recipe", ["name": "Bad Bezier Len", "bezier": [0.2, 0.5, 0.8]]).isError)
+        XCTAssertTrue(try call("add_recipe", ["name": "Bad CSS", "cubicBezier": "cubic-bezier(2, 0, 0.5, 1)"]).isError)
+
+        // Valid bezier in add_recipe uses lossless points.fit
+        let goodRecipe = try XCTUnwrap(callJSON("add_recipe", ["name": "Lossless Curve", "bezier": [0.165, 0.84, 0.44, 1]]) as? [String: Any])
+        let savedRecipe = try XCTUnwrap(goodRecipe["recipe"] as? [String: Any])
+        XCTAssertEqual(savedRecipe["css"] as? String, "cubic-bezier(0.165, 0.84, 0.44, 1)")
+    }
+
+    func testNegativeZeroNeverPrintsInBezierCSSAndSpringBasisMatchesEvalSpring() {
+        let negZeroFit = BezierFit(x1: -0.0, y1: -0.0001, x2: 0.5, y2: 1.0, rmse: 0, rSquared: 1)
+        XCTAssertFalse(negZeroFit.css.contains("-0"))
+        let negZeroPts = BezierControlPoints(x1: -0.0, y1: -0.0, x2: 0.5, y2: 1.0)
+        XCTAssertFalse(negZeroPts.css.contains("-0"))
+
+        // Verify CurveMath.evalSpringBasis matches two calls to CurveMath.evalSpring bit-for-bit
+        let times = stride(from: 0.0, through: 1.0, by: 0.025).map { $0 }
+        for (k, c) in [(180.0, 12.0), (400.0, 40.0), (200.0, 50.0)] {
+            var still = [Double](repeating: 0, count: times.count)
+            var push = [Double](repeating: 0, count: times.count)
+            CurveMath.evalSpringBasis(times: times, stiffness: k, damping: c, still: &still, push: &push)
+            for i in times.indices {
+                let expectedStill = CurveMath.evalSpring(tSec: times[i], stiffness: k, damping: c)
+                let expectedPush = CurveMath.evalSpring(tSec: times[i], stiffness: k, damping: c, initialVelocity: 1) - expectedStill
+                XCTAssertEqual(still[i], expectedStill, accuracy: 0.0)
+                XCTAssertEqual(push[i], expectedPush, accuracy: 0.0)
+            }
+        }
+    }
 }

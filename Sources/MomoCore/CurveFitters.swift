@@ -78,6 +78,50 @@ public enum CurveMath {
         return 1.0 + y
     }
 
+    /// Evaluate both zero-velocity (`still`) and unit-velocity (`push`) spring basis vectors in one pass,
+    /// computing `exp`/`sin`/`cos`/`sqrt` once per sample with bit-for-bit identical output to calling `evalSpring` twice.
+    static func evalSpringBasis(
+        times: [Double],
+        mass: Double = 1.0,
+        stiffness: Double,
+        damping: Double,
+        still: inout [Double],
+        push: inout [Double]
+    ) {
+        let m = max(0.05, mass)
+        let k = max(1.0, stiffness)
+        let c = max(0.1, damping)
+        let decay = c / (2.0 * m)
+        let discriminant = k / m - decay * decay
+        let absDisc = abs(discriminant)
+        let omegaD = discriminant > 0 ? sqrt(discriminant) : 0.0
+        let root = discriminant < 0 ? sqrt(-discriminant) : 0.0
+
+        for i in times.indices {
+            let t = max(0.0, times[i])
+            let cosine: Double
+            let sine: Double
+            if absDisc * t * t < 1e-6 {
+                let envelope = exp(-decay * t)
+                cosine = envelope * (1.0 - 0.5 * discriminant * t * t)
+                sine = envelope * t * (1.0 - discriminant * t * t / 6.0)
+            } else if discriminant > 0 {
+                let envelope = exp(-decay * t)
+                cosine = envelope * cos(omegaD * t)
+                sine = envelope * sin(omegaD * t) / omegaD
+            } else {
+                let slow = exp((root - decay) * t)
+                let fast = exp(-(root + decay) * t)
+                cosine = 0.5 * (slow + fast)
+                sine = 0.5 * (slow - fast) / root
+            }
+            let stillVal = 1.0 + (-cosine + (0.0 - decay) * sine)
+            let withV1 = 1.0 + (-cosine + (1.0 - decay) * sine)
+            still[i] = stillVal
+            push[i] = withV1 - stillVal
+        }
+    }
+
     /// Evaluate piecewise linear keyframes at normalized time t in [0, 1]. Matches CSS `linear()` playback.
     public static func evalKeyframes1D(t: Double, keyframes: [Keyframe1D]) -> Double {
         guard let first = keyframes.first, let last = keyframes.last else { return t }
@@ -240,17 +284,14 @@ public enum CurveFitters {
         let startRate = (intervals[2] - intervals[0]) * 8
         let endRate = (intervals[16] - intervals[14]) * 8
 
-        struct Candidate {
+        struct Candidate: Sendable {
             let x: (Int, Int)
             let y: (Double, Double)
             let score: Double
         }
 
-        var best = Candidate(x: (42, 58), y: (0, 1), score: .infinity)
-        var visited: Set<Int> = []
-        func consider(_ left: Int, _ right: Int) {
-            guard (1...99).contains(left), (1...99).contains(right),
-                  visited.insert(left * 100 + right).inserted else { return }
+        @Sendable
+        func evaluatePair(_ left: Int, _ right: Int) -> Candidate? {
             let x1 = Double(left) / 100
             let x2 = Double(right) / 100
             // An interior speed peak can require overlapping time handles.
@@ -258,9 +299,9 @@ public enum CurveFitters {
             // vertical jump, even after rounding the exported coordinates.
             let overlapping = left >= right
             if overlapping {
-                guard steep else { return }
+                guard steep else { return nil }
                 let minimum = 3 * (x1 - pow(2 * x1 - x2, 2) / (1 + 3 * (x1 - x2)))
-                guard minimum >= 0.22 else { return }
+                guard minimum >= 0.22 else { return nil }
             }
             // Accumulate the weighted error as a quadratic in y1 and y2.
             // Each pair of time handles needs only one inversion per sample.
@@ -308,6 +349,7 @@ public enum CurveFitters {
             }
             let u0 = CurveMath.bezierParameter(at: Double(peak) / 16, x1: x1, x2: x2)
             let u1 = CurveMath.bezierParameter(at: Double(peak + 1) / 16, x1: x1, x2: x2)
+            var pairBest: Candidate?
             for start in starts {
                 for end in ends {
                     let y1 = Double(Int((start * Double(left)).rounded())) / 100
@@ -328,10 +370,12 @@ public enum CurveFitters {
                     if anticipates || overshoots {
                         let extent = anticipates ? anticipation : overshoot
                         guard extent > 0 else { continue }
-                        let excursion = (1..<32).map { step in
+                        var excursion = 0.0
+                        for step in 1..<32 {
                             let value = CurveMath.bezierCoord(Double(step) / 32, p1: y1, p2: y2)
-                            return anticipates ? -value : value - 1
-                        }.max() ?? 0
+                            let delta = anticipates ? -value : value - 1
+                            if delta > excursion { excursion = delta }
+                        }
                         guard excursion >= extent * 0.5, excursion <= extent + 0.01 else { continue }
                     }
                     let sum = residualSquared + leftSquared * y1 * y1 + rightSquared * y2 * y2
@@ -344,20 +388,65 @@ public enum CurveFitters {
                     let delta = CurveMath.bezierCoord(u1, p1: y1, p2: y2) - CurveMath.bezierCoord(u0, p1: y1, p2: y2)
                     let speedError = fast ? 0.25 * abs(delta - steps[peak]) : 0
                     let score = hypot(error, speedError) + 0.003 * movingEnds + (overlapping ? 0.001 : 0)
-                    if score < best.score {
-                        best = Candidate(x: (left, right), y: (y1, y2), score: score)
+                    if pairBest == nil || score < pairBest!.score {
+                        pairBest = Candidate(x: (left, right), y: (y1, y2), score: score)
                     }
+                }
+            }
+            return pairBest
+        }
+
+        var best = Candidate(x: (42, 58), y: (0, 1), score: .infinity)
+        var visited: Set<Int> = []
+        var coarsePairs: [(Int, Int)] = []
+        func enqueueCoarse(_ left: Int, _ right: Int) {
+            guard (1...99).contains(left), (1...99).contains(right),
+                  visited.insert(left * 100 + right).inserted else { return }
+            coarsePairs.append((left, right))
+        }
+
+        // Coarse search followed by local refinement, including the boundary where handles nearly meet.
+        enqueueCoarse(42, 58)
+        let grid = [1] + Array(stride(from: 8, through: 92, by: 7)) + [99]
+        coarsePairs.reserveCapacity(grid.count * grid.count)
+        for left in grid {
+            enqueueCoarse(left, left + 1)
+            for right in grid where right > left || steep {
+                enqueueCoarse(left, right)
+            }
+        }
+
+        if coarsePairs.count >= 16 {
+            let pairs = coarsePairs
+            let chunkSize = 12
+            let chunkCount = (pairs.count + chunkSize - 1) / chunkSize
+            let slots = ParallelSlotStorage<Candidate?>(repeating: nil, count: pairs.count)
+            DispatchQueue.concurrentPerform(iterations: chunkCount) { chunk in
+                let start = chunk * chunkSize
+                let end = min(pairs.count, start + chunkSize)
+                for idx in start..<end {
+                    let pair = pairs[idx]
+                    slots[idx] = evaluatePair(pair.0, pair.1)
+                }
+            }
+            for idx in 0..<pairs.count {
+                if let candidate = slots[idx], candidate.score < best.score {
+                    best = candidate
+                }
+            }
+        } else {
+            for pair in coarsePairs {
+                if let candidate = evaluatePair(pair.0, pair.1), candidate.score < best.score {
+                    best = candidate
                 }
             }
         }
 
-        // Coarse search followed by local refinement, including the boundary where handles nearly meet.
-        consider(42, 58)
-        let grid = [1] + Array(stride(from: 8, through: 92, by: 7)) + [99]
-        for left in grid {
-            consider(left, left + 1)
-            for right in grid where right > left || steep {
-                consider(left, right)
+        func consider(_ left: Int, _ right: Int) {
+            guard (1...99).contains(left), (1...99).contains(right),
+                  visited.insert(left * 100 + right).inserted else { return }
+            if let candidate = evaluatePair(left, right), candidate.score < best.score {
+                best = candidate
             }
         }
         for step in [3, 1] {
@@ -2063,7 +2152,7 @@ public enum MotionAnalyzer {
         )
 
         let chosenContext = preferredContext ?? autoContext
-        let iso = ISO8601DateFormatter().string(from: Date())
+        let iso = MomoPaths.iso8601String()
         let snippets = CodeGenerator.generate(
             kind: detectedKind,
             model: recommendedModel,
@@ -2123,7 +2212,7 @@ public enum MotionAnalyzer {
         )
         let context: StageContext = kind == .multi ? .list : kind == .scale ? .modal : .canvas
         return MotionAnalysis(
-            id: id, createdAt: ISO8601DateFormatter().string(from: Date()),
+            id: id, createdAt: MomoPaths.iso8601String(),
             detectedKind: kind, recommendedModel: .keyframes, selectedModel: .keyframes,
             context: preferredContext ?? context, timing: timing, metrics: metrics, rawCurve: curve, fits: fits,
             snippets: CodeGenerator.generate(kind: kind, model: .keyframes, timing: timing, fits: fits)

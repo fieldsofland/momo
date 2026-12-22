@@ -553,32 +553,40 @@ enum ScalarPhysics {
     ) -> (stiffness: Double, damping: Double, velocity: Double) {
         // A spring may start backwards only as far as the hand did.
         let deepest = min(0, values.min() ?? 0)
+        let sampleCount = times.count
+        let denomCount = Double(max(1, sampleCount))
 
-        func solve(_ omega: Double, _ zeta: Double) -> (velocity: Double, cost: Double) {
+        @Sendable
+        func solve(
+            _ omega: Double,
+            _ zeta: Double,
+            still: inout [Double],
+            push: inout [Double]
+        ) -> (velocity: Double, cost: Double) {
             let k = omega * omega
             let c = 2 * zeta * omega
+            CurveMath.evalSpringBasis(times: times, stiffness: k, damping: c, still: &still, push: &push)
             var numerator = 0.0
             var denominator = 0.0
-            var still = [Double](repeating: 0, count: times.count)
-            var push = still
-            for i in times.indices {
-                still[i] = CurveMath.evalSpring(tSec: times[i], stiffness: k, damping: c)
-                push[i] = CurveMath.evalSpring(tSec: times[i], stiffness: k, damping: c, initialVelocity: 1) - still[i]
+            for i in 0..<sampleCount {
                 numerator += (values[i] - still[i]) * push[i]
                 denominator += push[i] * push[i]
             }
             var velocity = denominator > 1e-12 ? numerator / denominator : 0
             if velocity < 0 {
                 var slowest = deepest < -0.01 ? -Double.infinity : 0
-                for i in times.indices where times[i] > 0 {
+                for i in 0..<sampleCount where times[i] > 0 {
                     guard push[i] > 0 else { break }
                     slowest = max(slowest, (deepest - 0.01 - still[i]) / push[i])
                 }
                 velocity = max(min(0, slowest), velocity)
             }
             var sum = 0.0
-            for i in times.indices { sum += pow(still[i] + velocity * push[i] - values[i], 2) }
-            return (velocity, sqrt(sum / Double(max(1, times.count))))
+            for i in 0..<sampleCount {
+                let diff = still[i] + velocity * push[i] - values[i]
+                sum += diff * diff
+            }
+            return (velocity, sqrt(sum / denomCount))
         }
 
         // The gesture ends at rest, so the spring has to as well. Its slowest term must decay by e^-3 over the
@@ -587,6 +595,7 @@ enum ScalarPhysics {
         let settle = 3.0 / durationSec
         let slowest = max(1.0, settle)
         let fastest = max(slowest * 4, 80 / durationSec)
+        @Sendable
         func bounded(_ p: [Double]) -> (omega: Double, zeta: Double, excess: Double) {
             let omega = max(slowest, min(fastest, exp(p[0])))
             let zetaFloor = min(1.0, max(0.1, settle / omega))
@@ -597,29 +606,55 @@ enum ScalarPhysics {
             return (omega, zeta, abs(exp(p[0]) - omega) / omega + abs(p[1] - zeta))
         }
 
-        var starts: [(params: [Double], cost: Double)] = []
         let omegaSteps = 28
-        for i in 0...omegaSteps {
-            let logOmega = log(slowest) + (log(fastest) - log(slowest)) * Double(i) / Double(omegaSteps)
-            for zeta in [0.1, 0.16, 0.24, 0.33, 0.43, 0.54, 0.66, 0.8, 1.0, 1.25] {
-                let b = bounded([logOmega, zeta])
-                starts.append(([logOmega, b.zeta], solve(b.omega, b.zeta).cost))
+        let zetas: [Double] = [0.1, 0.16, 0.24, 0.33, 0.43, 0.54, 0.66, 0.8, 1.0, 1.25]
+        let logSlowest = log(slowest)
+        let logSpan = log(fastest) - logSlowest
+        let totalStarts = (omegaSteps + 1) * zetas.count
+
+        let startSlots = ParallelSlotStorage<(params: [Double], cost: Double)>(
+            repeating: (params: [0.0, 0.0], cost: .infinity),
+            count: totalStarts
+        )
+        DispatchQueue.concurrentPerform(iterations: omegaSteps + 1) { i in
+            var still = [Double](repeating: 0, count: sampleCount)
+            var push = [Double](repeating: 0, count: sampleCount)
+            let logOmega = logSlowest + logSpan * Double(i) / Double(omegaSteps)
+            let base = i * zetas.count
+            for j in zetas.indices {
+                let b = bounded([logOmega, zetas[j]])
+                startSlots[base + j] = ([logOmega, b.zeta], solve(b.omega, b.zeta, still: &still, push: &push).cost)
             }
         }
+        var starts = startSlots.toArray()
         starts.sort { $0.cost < $1.cost }
 
-        var best = starts[0]
-        for start in starts.prefix(4) {
+        let topStarts = Array(starts.prefix(4))
+        let refinedSlots = ParallelSlotStorage<(params: [Double], cost: Double)>(
+            repeating: (params: [0.0, 0.0], cost: .infinity),
+            count: topStarts.count
+        )
+        DispatchQueue.concurrentPerform(iterations: topStarts.count) { idx in
+            var still = [Double](repeating: 0, count: sampleCount)
+            var push = [Double](repeating: 0, count: sampleCount)
             let refined = CurveMath.nelderMead(
-                initial: start.params, step: [0.06, 0.05], maxIterations: 160, tolerance: 1e-9
+                initial: topStarts[idx].params, step: [0.06, 0.05], maxIterations: 160, tolerance: 1e-9
             ) { p in
                 let b = bounded(p)
-                return solve(b.omega, b.zeta).cost + 0.1 * b.excess
+                return solve(b.omega, b.zeta, still: &still, push: &push).cost + 0.1 * b.excess
             }
-            if refined.value < best.cost { best = (refined.params, refined.value) }
+            refinedSlots[idx] = (refined.params, refined.value)
+        }
+
+        var best = starts[0]
+        for idx in 0..<topStarts.count {
+            let refined = refinedSlots[idx]
+            if refined.cost < best.cost { best = refined }
         }
         let b = bounded(best.params)
-        return (b.omega * b.omega, 2 * b.zeta * b.omega, solve(b.omega, b.zeta).velocity)
+        var finalStill = [Double](repeating: 0, count: sampleCount)
+        var finalPush = [Double](repeating: 0, count: sampleCount)
+        return (b.omega * b.omega, 2 * b.zeta * b.omega, solve(b.omega, b.zeta, still: &finalStill, push: &finalPush).velocity)
     }
 
     /// Play a spring as keyframes until it rests, which can be later than the end of the gesture.
@@ -672,7 +707,9 @@ enum ScalarPhysics {
 
 extension SpringFit {
     fileprivate var quarterPeriodMs: Double {
-        500 * Double.pi / sqrt(max(1, stiffness) / max(0.05, mass))
+        let safeK = stiffness.isFinite ? max(1, stiffness) : 360
+        let safeM = mass.isFinite ? max(0.05, mass) : 1
+        return 500 * Double.pi / sqrt(safeK / safeM)
     }
 
     public func value(atMs elapsed: Double) -> Double {
@@ -683,8 +720,8 @@ extension SpringFit {
     /// Keep the measured gesture clock, then allow any residual motion to settle.
     /// Check a whole period to avoid treating one crossing of the target as rest.
     public func playbackDurationMs(capturedMs: Double) -> Double {
-        let gesture = max(1, capturedMs)
-        let quarter = quarterPeriodMs
+        let gesture = capturedMs.isFinite ? max(1, min(60_000_000, capturedMs)) : 320
+        let quarter = max(1e-3, quarterPeriodMs)
         func isResting(after ms: Double) -> Bool {
             stride(from: 0.0, through: 4.0, by: 0.25).allSatisfy {
                 abs(value(atMs: ms + $0 * quarter) - 1) < 0.004
@@ -693,5 +730,31 @@ extension SpringFit {
         var total = gesture
         while !isResting(after: total) && total < 8 * gesture { total += max(4, gesture * 0.02) }
         return total
+    }
+}
+
+/// Contiguous indexed storage for `DispatchQueue.concurrentPerform` where each index is written by a single worker.
+final class ParallelSlotStorage<Element>: @unchecked Sendable {
+    let count: Int
+    private let buffer: UnsafeMutablePointer<Element>
+
+    init(repeating value: Element, count: Int) {
+        self.count = count
+        self.buffer = .allocate(capacity: count)
+        self.buffer.initialize(repeating: value, count: count)
+    }
+
+    deinit {
+        buffer.deinitialize(count: count)
+        buffer.deallocate()
+    }
+
+    subscript(index: Int) -> Element {
+        get { buffer[index] }
+        set { buffer[index] = newValue }
+    }
+
+    func toArray() -> [Element] {
+        Array(UnsafeBufferPointer(start: buffer, count: count))
     }
 }

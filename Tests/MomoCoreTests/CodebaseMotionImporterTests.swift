@@ -144,4 +144,120 @@ final class CodebaseMotionImporterTests: XCTestCase {
         XCTAssertEqual(saved.count, 1)
         XCTAssertEqual(saved.first?.name, "Brand Ease")
     }
+
+    func testCRLFAndLFProduceIdenticalNamesAndLineNumbers() throws {
+        let lfDir = try makeTempDir("lf-\(UUID().uuidString)")
+        let crlfDir = try makeTempDir("crlf-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: lfDir)
+            try? FileManager.default.removeItem(at: crlfDir)
+        }
+
+        let lfContent = """
+        :root {
+          --wrapped-ease:
+            cubic-bezier(0.18, 0.9, 0.25, 1);
+          --direct-ease: cubic-bezier(0.24, 0.88, 0.32, 1);
+        }
+        """
+        let crlfContent = lfContent.replacingOccurrences(of: "\n", with: "\r\n")
+        try lfContent.write(to: lfDir.appendingPathComponent("motion.css"), atomically: true, encoding: .utf8)
+        try crlfContent.write(to: crlfDir.appendingPathComponent("motion.css"), atomically: true, encoding: .utf8)
+
+        let storeDir = try makeTempDir("crlf-store-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let store = PresetStore(fileURL: storeDir.appendingPathComponent("presets.json"))
+
+        let lfReport = try CodebaseMotionImporter.importDirectory(at: lfDir, into: store, dryRun: true)
+        let crlfReport = try CodebaseMotionImporter.importDirectory(at: crlfDir, into: store, dryRun: true)
+
+        XCTAssertEqual(lfReport.discovered.count, 2)
+        XCTAssertEqual(lfReport.discovered, crlfReport.discovered)
+        let wrapped = try XCTUnwrap(crlfReport.discovered.first { $0.name == "Wrapped Ease" })
+        XCTAssertEqual(wrapped.source, "motion.css:3")
+        let direct = try XCTUnwrap(crlfReport.discovered.first { $0.name == "Direct Ease" })
+        XCTAssertEqual(direct.source, "motion.css:4")
+    }
+
+    func testDeterministicW3CTokenSelectionAndBatchUpsertAll() throws {
+        let root = try makeTempDir("w3c-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Two W3C tokens with identical math values must deterministically select alphabetically first key.
+        try """
+        {
+          "motion": {
+            "zetaCurve": {
+              "$type": "cubicBezier",
+              "$value": [0.21, 0.85, 0.31, 1]
+            },
+            "alphaCurve": {
+              "$type": "cubicBezier",
+              "$value": [0.21, 0.85, 0.31, 1]
+            },
+            "betaCurve": {
+              "$type": "cubicBezier",
+              "$value": [0.42, 0.12, 0.28, 1]
+            }
+          }
+        }
+        """.write(to: root.appendingPathComponent("tokens.json"), atomically: true, encoding: .utf8)
+
+        let storeDir = try makeTempDir("w3c-store-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let store = PresetStore(fileURL: storeDir.appendingPathComponent("presets.json"))
+
+        let report1 = try CodebaseMotionImporter.importDirectory(at: root, into: store, dryRun: true)
+        let report2 = try CodebaseMotionImporter.importDirectory(at: root, into: store, dryRun: true)
+        XCTAssertEqual(report1.discovered, report2.discovered)
+        XCTAssertEqual(report1.discovered.map(\.name), ["Motion Alpha Curve", "Motion Beta Curve"])
+        XCTAssertEqual(report1.discovered.map(\.source), ["tokens.json:1", "tokens.json:2"])
+
+        let imported = try CodebaseMotionImporter.importDirectory(at: root, into: store, dryRun: false)
+        XCTAssertEqual(imported.imported.map(\.name), ["Motion Alpha Curve", "Motion Beta Curve"])
+        let persisted = try store.readUserPresets()
+        XCTAssertEqual(persisted.map(\.name), ["Motion Alpha Curve", "Motion Beta Curve"])
+    }
+
+    func testSingleFileNonRegularAndOversizedSafety() throws {
+        let storeDir = try makeTempDir("safety-store-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let store = PresetStore(fileURL: storeDir.appendingPathComponent("presets.json"))
+
+        // Non-regular special device file must return immediately without hanging or OOM.
+        let devZeroReport = try CodebaseMotionImporter.importDirectory(
+            at: URL(fileURLWithPath: "/dev/zero"),
+            into: store,
+            dryRun: true
+        )
+        XCTAssertTrue(devZeroReport.discovered.isEmpty)
+
+        // Oversized single file (> 512 KB) must be skipped safely.
+        let bigFile = storeDir.appendingPathComponent("huge.css")
+        let filler = String(repeating: "/* pad */\n", count: 60_000) + ":root { --late: cubic-bezier(0.2, 0.8, 0.3, 1); }\n"
+        try filler.write(to: bigFile, atomically: true, encoding: .utf8)
+        let bigReport = try CodebaseMotionImporter.importDirectory(at: bigFile, into: store, dryRun: true)
+        XCTAssertTrue(bigReport.discovered.isEmpty)
+    }
+
+    func testCorruptPresetsFilePropagatesErrorWhenNotDryRun() throws {
+        let root = try makeTempDir("corrupt-src-\(UUID().uuidString)")
+        let storeDir = try makeTempDir("corrupt-store-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: storeDir)
+        }
+        try ":root { --brand-ease: cubic-bezier(0.19, 1, 0.22, 1); }"
+            .write(to: root.appendingPathComponent("motion.css"), atomically: true, encoding: .utf8)
+
+        let presetsURL = storeDir.appendingPathComponent("presets.json")
+        try Data("{corrupt json".utf8).write(to: presetsURL)
+        let store = PresetStore(fileURL: presetsURL)
+
+        XCTAssertThrowsError(try CodebaseMotionImporter.importDirectory(at: root, into: store, dryRun: false)) { error in
+            XCTAssertEqual(error as? PresetStoreError, .unreadableFile(presetsURL.path))
+        }
+        // Corrupt file must remain untouched.
+        XCTAssertEqual(try Data(contentsOf: presetsURL), Data("{corrupt json".utf8))
+    }
 }

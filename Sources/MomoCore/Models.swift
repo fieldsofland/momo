@@ -170,6 +170,11 @@ public struct BezierFit: Codable, Sendable, Equatable {
         CurveMath.evalCubicBezier(x: progress, x1: x1, y1: y1, x2: x2, y2: y2)
     }
 
+    private static func formatCSSNumber(_ value: Double) -> String {
+        let clean = (!value.isFinite || value == 0 || abs(value) < 0.005) ? 0.0 : value
+        return String(format: "%.2f", clean)
+    }
+
     public init(x1: Double, y1: Double, x2: Double, y2: Double, family: String = "Ease Out", rmse: Double, rSquared: Double, css: String? = nil) {
         self.x1 = x1
         self.y1 = y1
@@ -178,7 +183,7 @@ public struct BezierFit: Codable, Sendable, Equatable {
         self.family = family
         self.rmse = rmse
         self.rSquared = rSquared
-        self.css = css ?? String(format: "cubic-bezier(%.2f, %.2f, %.2f, %.2f)", x1, y1, x2, y2)
+        self.css = css ?? "cubic-bezier(\(Self.formatCSSNumber(x1)), \(Self.formatCSSNumber(y1)), \(Self.formatCSSNumber(x2)), \(Self.formatCSSNumber(y2)))"
     }
 }
 
@@ -734,9 +739,17 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
     public let fits: MotionFits
     public var snippets: CodeSnippets
 
+    /// Safe Double-to-Int rounding that never traps on NaN, Infinity, or out-of-range values.
+    static func safeRoundedInt(_ value: Double, fallback: Int = 0) -> Int {
+        guard value.isFinite else { return fallback }
+        let rounded = round(value)
+        let limit = Double(Int32.max)
+        return Int(max(-limit, min(limit, rounded)))
+    }
+
     /// One line for a prompt. The take ID refers to the full capture.
     public var promptReference: String {
-        let dur = Int(round(timing.scaledDurationMs))
+        let dur = Self.safeRoundedInt(timing.scaledDurationMs)
         let detail: String
         switch detectedKind {
         case .easing, .spring, .bounce:
@@ -766,7 +779,7 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
             } ?? "Pinch & Rotate"
         case .multi:
             detail = fits.multi.map {
-                "Multi-Object \($0.objectCount) tracks, \(Int(round($0.averageStaggerMs)))ms stagger"
+                "Multi-Object \($0.objectCount) tracks, \(Self.safeRoundedInt($0.averageStaggerMs))ms stagger"
             } ?? "Multi-Object"
         }
         return "[motion: \(detail) \(dur)ms | id:\(id)]"
@@ -774,7 +787,11 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
 
     /// Motion parameters for agent prompts. The stored take retains the full sample arrays.
     public var compactAgentJSON: String {
-        func decimal(_ value: Double) -> Double { (value * 1_000).rounded() / 1_000 }
+        func decimal(_ value: Double) -> Double {
+            guard value.isFinite else { return 0 }
+            let rounded = (value * 1_000).rounded() / 1_000
+            return rounded == 0 ? 0 : rounded
+        }
 
         func positionKeyframe(_ keyframe: PathKeyframe2D) -> [String: Double] {
             ["tMs": decimal(keyframe.tMs), "x": decimal(keyframe.x), "y": decimal(keyframe.y)]
@@ -784,11 +801,11 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
             "id": id,
             "kind": detectedKind.rawValue,
             "model": selectedModel.rawValue,
-            "durationMs": Int(round(timing.scaledDurationMs)),
+            "durationMs": Self.safeRoundedInt(timing.scaledDurationMs),
             "summary": metrics.summary
         ]
 
-        if let aspect = timing.padAspectRatio { payload["padAspectRatio"] = aspect }
+        if let aspect = timing.padAspectRatio, aspect.isFinite { payload["padAspectRatio"] = aspect }
 
         switch detectedKind {
         case .path:
@@ -797,15 +814,15 @@ public struct MotionAnalysis: Codable, Sendable, Equatable {
                 payload["rSquared"] = path.rSquared
                 payload["rmse"] = path.rmse
                 payload["cubicSegments"] = path.cubicSegments.count
-                payload["impactTimesMs"] = path.impactTimesMs.map { Int(round($0)) }
+                payload["impactTimesMs"] = path.impactTimesMs.map { Self.safeRoundedInt($0) }
                 payload["timingKnots"] = path.timingKnots.map {
-                    ["t": decimal($0.t), "s": decimal($0.s), "dsdt": round($0.dsdt * 100) / 100]
+                    ["t": decimal($0.t), "s": decimal($0.s), "dsdt": $0.dsdt.isFinite ? round($0.dsdt * 100) / 100 : 0]
                 }
                 payload["pathKeyframes"] = (path.keyframes.isEmpty ? path.sampledPoints : path.keyframes).map(positionKeyframe)
                 if path.isLoop {
                     payload["loop"] = true
                     if let cycleMs = path.cycleDurationMs {
-                        payload["cycleDurationMs"] = Int(round(cycleMs))
+                        payload["cycleDurationMs"] = Self.safeRoundedInt(cycleMs)
                     }
                 }
                 if let rot = Self.circularSweep(for: path, aspect: timing.padAspectRatio ?? 1) {

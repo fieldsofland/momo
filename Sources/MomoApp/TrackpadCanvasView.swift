@@ -24,6 +24,44 @@ public struct TrackpadCanvasView: View {
     @ObservedObject var state: MomoState
     @State private var playbackPath: (id: String, evaluator: PathEvaluator)?
     @State private var springPlayback: (start: TimeInterval, durationMs: Double)?
+    @State private var curveCacheBox = ReplayCurveCacheBox()
+
+    @MainActor
+    private final class ReplayCurveCacheBox {
+        var key: ReplayCurveCacheKey?
+        var value: ReplayCurveCache?
+    }
+
+    private struct ReplayCurveCacheKey: Equatable {
+        let analysisId: String
+        let selectedModel: FitModel
+        let durationMs: Double
+        let padAspectRatio: Double?
+        let size: CGSize
+    }
+
+    private struct ReplayCurveCache {
+        // Path geometry
+        let cubicGuidePath: Path?
+        let denseRaw: [CGPoint]
+        let denseFit: [CGPoint]
+        let cumArc: [Double]
+        let totalArc: Double
+        let denseFitSettledPath: Path?
+
+        // 1D curve geometry
+        let rawVals: [Double]
+        let fitVals: [Double]
+        let cumT: [Double]
+        let minV: Double
+        let maxV: Double
+        let spanV: Double
+        let settled1DPath: Path?
+
+        // Non-floor bounce vertical bounds
+        let bounceLo: Double
+        let bounceHi: Double
+    }
 
     public init(state: MomoState) {
         self.state = state
@@ -335,58 +373,157 @@ public struct TrackpadCanvasView: View {
 
     // MARK: - Phase 1: Pure Luminous Light-Sweep Refinement (Raw -> Crisp Fitted Curve)
 
+    private func replayCache(for analysis: MotionAnalysis, size: CGSize) -> ReplayCurveCache {
+        let key = ReplayCurveCacheKey(
+            analysisId: analysis.id,
+            selectedModel: analysis.selectedModel,
+            durationMs: analysis.timing.scaledDurationMs,
+            padAspectRatio: analysis.timing.padAspectRatio,
+            size: size
+        )
+        if curveCacheBox.key == key, let cached = curveCacheBox.value {
+            return cached
+        }
+
+        // Precompute path geometry if applicable
+        var cubicGuidePath: Path? = nil
+        var denseRaw: [CGPoint] = []
+        var denseFit: [CGPoint] = []
+        var cumArc: [Double] = []
+        var totalArc: Double = 1e-5
+        var denseFitSettledPath: Path? = nil
+
+        if analysis.detectedKind == .path, let pathFit = analysis.fits.path {
+            if let first = pathFit.cubicSegments.first {
+                var guide = Path()
+                guide.move(to: mapPadPoint(x: first.p0x, y: first.p0y, size: size))
+                for segment in pathFit.cubicSegments {
+                    guide.addCurve(
+                        to: mapPadPoint(x: segment.p3x, y: segment.p3y, size: size),
+                        control1: mapPadPoint(x: segment.c1x, y: segment.c1y, size: size),
+                        control2: mapPadPoint(x: segment.c2x, y: segment.c2y, size: size)
+                    )
+                }
+                cubicGuidePath = guide
+            }
+            if pathFit.sampledPoints.count >= 2, pathFit.rawPoints.count == pathFit.sampledPoints.count {
+                let rawCG = pathFit.rawPoints.map { mapPadPoint(x: $0.x, y: $0.y, size: size) }
+                let fitCG = pathFit.sampledPoints.map { mapPadPoint(x: $0.x, y: $0.y, size: size) }
+                denseRaw = catmullRomResample(rawCG, targetCount: 160)
+                denseFit = catmullRomResample(fitCG, targetCount: 160)
+                let n = denseFit.count
+                cumArc = [Double](repeating: 0, count: n)
+                for i in 1..<n {
+                    cumArc[i] = cumArc[i - 1] + hypot(Double(denseFit[i].x - denseFit[i - 1].x), Double(denseFit[i].y - denseFit[i - 1].y))
+                }
+                totalArc = max(1e-5, cumArc.last ?? 1e-5)
+                denseFitSettledPath = smoothPolyline(denseFit)
+            }
+        }
+
+        // Precompute 1D curve geometry & bounce bounds
+        let keyframes = playbackKeyframes(for: analysis)
+        let rawVals = analysis.rawCurve.map(\.value)
+        let cumT = analysis.rawCurve.map(\.t)
+        let fitVals = analysis.rawCurve.map { evalValue(analysis: analysis, t: $0.t) }
+
+        var rawAndKfMin = 0.0
+        var rawAndKfMax = 1.0
+        for v in keyframes.map(\.value) {
+            if v < rawAndKfMin { rawAndKfMin = v }
+            if v > rawAndKfMax { rawAndKfMax = v }
+        }
+        for v in rawVals {
+            if v < rawAndKfMin { rawAndKfMin = v }
+            if v > rawAndKfMax { rawAndKfMax = v }
+        }
+        let bounceLo = rawAndKfMin
+        let bounceHi = max(bounceLo + 0.2, rawAndKfMax)
+
+        var allMin = rawAndKfMin
+        var allMax = rawAndKfMax
+        for v in fitVals {
+            if v < allMin { allMin = v }
+            if v > allMax { allMax = v }
+        }
+        let minV = allMin - 0.04
+        let maxV = max(minV + 0.2, allMax + 0.04)
+        let spanV = max(0.2, maxV - minV)
+
+        var settled1DPath: Path? = nil
+        if analysis.rawCurve.count >= 2 {
+            let padX: CGFloat = 34
+            let padTop: CGFloat = 28
+            let padBot: CGFloat = 52
+            let w = max(1, size.width - padX * 2)
+            let h = max(1, size.height - padTop - padBot)
+            var guide = Path()
+            let times = keyframes.isEmpty ? cumT : keyframes.map(\.t)
+            for (i, time) in times.enumerated() {
+                let v = evalValue(analysis: analysis, t: time)
+                let p = CGPoint(x: padX + CGFloat(time) * w, y: padTop + CGFloat(1.0 - (v - minV) / spanV) * h)
+                if i == 0 { guide.move(to: p) } else { guide.addLine(to: p) }
+            }
+            settled1DPath = guide
+        }
+
+        let built = ReplayCurveCache(
+            cubicGuidePath: cubicGuidePath,
+            denseRaw: denseRaw,
+            denseFit: denseFit,
+            cumArc: cumArc,
+            totalArc: totalArc,
+            denseFitSettledPath: denseFitSettledPath,
+            rawVals: rawVals,
+            fitVals: fitVals,
+            cumT: cumT,
+            minV: minV,
+            maxV: maxV,
+            spanV: spanV,
+            settled1DPath: settled1DPath,
+            bounceLo: bounceLo,
+            bounceHi: bounceHi
+        )
+        curveCacheBox.key = key
+        curveCacheBox.value = built
+        return built
+    }
+
     private func drawMagicMorphCurve(ctx: inout GraphicsContext, size: CGSize, finish: MacBookFinish) {
         guard let analysis = state.currentAnalysis else { return }
         let sweep = state.refineMorphProgress
         let settledAlpha = 0.84 - 0.50 * state.specimenRevealProgress
         let bloomScale: Double = finish.isLightFinish ? 0.55 : 1.0
+        let cache = replayCache(for: analysis, size: size)
 
-        if analysis.detectedKind == .path, let pathFit = analysis.fits.path,
-           sweep >= 0.99, let first = pathFit.cubicSegments.first {
-            var guide = Path()
-            guide.move(to: mapPadPoint(x: first.p0x, y: first.p0y, size: size))
-            for segment in pathFit.cubicSegments {
-                guide.addCurve(
-                    to: mapPadPoint(x: segment.p3x, y: segment.p3y, size: size),
-                    control1: mapPadPoint(x: segment.c1x, y: segment.c1y, size: size),
-                    control2: mapPadPoint(x: segment.c2x, y: segment.c2y, size: size)
-                )
-            }
+        if analysis.detectedKind == .path, sweep >= 0.99, let guide = cache.cubicGuidePath {
             ctx.stroke(guide, with: .color(finish.settledCurveInk.opacity(settledAlpha)),
                        style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
             return
         }
 
-        if analysis.detectedKind == .path, let pathFit = analysis.fits.path,
-           pathFit.sampledPoints.count >= 2, pathFit.rawPoints.count == pathFit.sampledPoints.count {
-            let rawCG = pathFit.rawPoints.map { mapPadPoint(x: $0.x, y: $0.y, size: size) }
-            let fitCG = pathFit.sampledPoints.map { mapPadPoint(x: $0.x, y: $0.y, size: size) }
-            let denseRaw = catmullRomResample(rawCG, targetCount: 160)
-            let denseFit = catmullRomResample(fitCG, targetCount: 160)
-            let n = denseFit.count
-
-            var cumArc = [Double](repeating: 0, count: n)
-            for i in 1..<n {
-                cumArc[i] = cumArc[i - 1] + hypot(Double(denseFit[i].x - denseFit[i - 1].x), Double(denseFit[i].y - denseFit[i - 1].y))
-            }
-            let totalArc = max(1e-5, cumArc.last ?? 1e-5)
-
-            let morphedPts: [CGPoint] = (0..<n).map { i in
-                let s = cumArc[i] / totalArc
-                let localM = CGFloat(sweep >= 0.99 ? 1.0 : (1.0 - smoothstep(sweep - 0.10, sweep + 0.10, s)))
-                let r = denseRaw[i]
-                let f = denseFit[i]
-                return CGPoint(x: r.x + (f.x - r.x) * localM, y: r.y + (f.y - r.y) * localM)
-            }
-
-            if sweep >= 0.99 {
-                let guide = smoothPolyline(morphedPts)
+        if analysis.detectedKind == .path, cache.denseFit.count >= 2, cache.denseRaw.count == cache.denseFit.count {
+            if sweep >= 0.99, let guide = cache.denseFitSettledPath {
                 ctx.stroke(
                     guide,
                     with: .color(finish.settledCurveInk.opacity(settledAlpha)),
                     style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
                 )
             } else {
+                let denseRaw = cache.denseRaw
+                let denseFit = cache.denseFit
+                let cumArc = cache.cumArc
+                let totalArc = cache.totalArc
+                let n = denseFit.count
+
+                let morphedPts: [CGPoint] = (0..<n).map { i in
+                    let s = cumArc[i] / totalArc
+                    let localM = CGFloat(sweep >= 0.99 ? 1.0 : (1.0 - smoothstep(sweep - 0.10, sweep + 0.10, s)))
+                    let r = denseRaw[i]
+                    let f = denseFit[i]
+                    return CGPoint(x: r.x + (f.x - r.x) * localM, y: r.y + (f.y - r.y) * localM)
+                }
+
                 let coolRGB = finish.inkCoolRGB
 
                 // 1. Un-swept raw warm ink ahead of the luminous front (single continuous smooth path)
@@ -448,46 +585,36 @@ public struct TrackpadCanvasView: View {
         }
 
         // 1D Curve light sweep (Easing, Spring, Bounce)
-        let padX: CGFloat = 34
-        let padTop: CGFloat = 28
-        let padBot: CGFloat = 52
-        let w = max(1, size.width - padX * 2)
-        let h = max(1, size.height - padTop - padBot)
-
-        let count = analysis.rawCurve.count
+        let count = cache.rawVals.count
         guard count >= 2 else { return }
-        let rawVals = analysis.rawCurve.map(\.value)
-        let fitVals = analysis.rawCurve.map { evalValue(analysis: analysis, t: $0.t) }
-        let keyframes = playbackKeyframes(for: analysis)
-        let allV = rawVals + fitVals + keyframes.map(\.value) + [0.0, 1.0]
-        let minV = (allV.min() ?? 0.0) - 0.04
-        let maxV = max(minV + 0.2, (allV.max() ?? 1.0) + 0.04)
-        let spanV = max(0.2, maxV - minV)
 
-        func pt(t: Double, v: Double) -> CGPoint {
-            CGPoint(x: padX + CGFloat(t) * w, y: padTop + CGFloat(1.0 - (v - minV) / spanV) * h)
-        }
-
-        if sweep >= 0.99 {
-            var guide = Path()
-            let times = keyframes.isEmpty ? analysis.rawCurve.map(\.t) : keyframes.map(\.t)
-            for (i, time) in times.enumerated() {
-                let p = pt(t: time, v: evalValue(analysis: analysis, t: time))
-                if i == 0 { guide.move(to: p) } else { guide.addLine(to: p) }
-            }
+        if sweep >= 0.99, let guide = cache.settled1DPath {
             ctx.stroke(
                 guide,
                 with: .color(finish.settledCurveInk.opacity(settledAlpha)),
                 style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
             )
         } else {
+            let padX: CGFloat = 34
+            let padTop: CGFloat = 28
+            let padBot: CGFloat = 52
+            let w = max(1, size.width - padX * 2)
+            let h = max(1, size.height - padTop - padBot)
+            let minV = cache.minV
+            let spanV = cache.spanV
+            let rawVals = cache.rawVals
+            let fitVals = cache.fitVals
+            let cumT = cache.cumT
+
+            func pt(t: Double, v: Double) -> CGPoint {
+                CGPoint(x: padX + CGFloat(t) * w, y: padTop + CGFloat(1.0 - (v - minV) / spanV) * h)
+            }
+
             let pts: [CGPoint] = (0..<count).map { i in
-                let t = analysis.rawCurve[i].t
+                let t = cumT[i]
                 let m = 1.0 - smoothstep(sweep - 0.12, sweep + 0.12, t)
                 return pt(t: t, v: rawVals[i] + (fitVals[i] - rawVals[i]) * m)
             }
-            var cumT = [Double](repeating: 0, count: count)
-            for i in 0..<count { cumT[i] = analysis.rawCurve[i].t }
             let behindPts = sliceArcPoints(pts, cumArc: cumT, totalArc: 1.0, from: 0.0, to: sweep)
             if behindPts.count >= 2 {
                 ctx.stroke(
@@ -586,9 +713,9 @@ public struct TrackpadCanvasView: View {
                 }
             } else {
                 // Multi-phase keyframe curve (e.g. overshoot + hold + drop): dynamic vertical bounds, zero clipping/squash
-                let kfVals = playbackKeyframes(for: analysis).map(\.value) + analysis.rawCurve.map(\.value) + [0.0, 1.0]
-                let lo = kfVals.min() ?? 0.0
-                let hi = max(lo + 0.2, kfVals.max() ?? 1.0)
+                let cache = replayCache(for: analysis, size: size)
+                let lo = cache.bounceLo
+                let hi = cache.bounceHi
                 let norm = (val - lo) / (hi - lo)
                 let bottomY: CGFloat = 42
                 let topY: CGFloat = -42

@@ -24,6 +24,7 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
     var onDragMoved: ((CGPoint) -> Void)?
     var onDragEnded: ((CGPoint) -> Void)?
 
+    private var dragArmed = false
     private var isDraggingWindow = false
     private var dragStartMouseScreen: CGPoint = .zero
     private var dragStartWindowOrigin: CGPoint = .zero
@@ -45,18 +46,22 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
     override func mouseDown(with event: NSEvent) {
         let shouldAllowDrag = canStartWindowDrag?() ?? false
         if shouldAllowDrag, let win = window {
+            dragArmed = true
             dragStartMouseScreen = NSEvent.mouseLocation
             dragStartWindowOrigin = win.frame.origin
             lastMouseScreen = dragStartMouseScreen
             lastMouseTime = ProcessInfo.processInfo.systemUptime
             dragVelocity = .zero
             isDraggingWindow = false
+        } else {
+            dragArmed = false
+            isDraggingWindow = false
         }
         super.mouseDown(with: event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        let shouldAllowDrag = canStartWindowDrag?() ?? false
+        let shouldAllowDrag = dragArmed && (canStartWindowDrag?() ?? false)
         if shouldAllowDrag {
             let cur = NSEvent.mouseLocation
             let dx = cur.x - dragStartMouseScreen.x
@@ -85,6 +90,7 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
     }
 
     override func mouseUp(with event: NSEvent) {
+        dragArmed = false
         if isDraggingWindow {
             isDraggingWindow = false
             onDragEnded?(dragVelocity)
@@ -110,20 +116,21 @@ public final class HUDController: NSObject {
     private var panel: FloatingHUDPanel?
     private var hostingView: PassthroughHostingView<HUDRootView>?
     private enum SwipeAxis { case undecided, horizontal, vertical }
-    private var localKeyMonitor: Any?
-    private var localScrollMonitor: Any?
+    nonisolated(unsafe) private var localKeyMonitor: Any?
+    nonisolated(unsafe) private var localScrollMonitor: Any?
     private var swipeAxis: SwipeAxis = .undecided
     private var swipeStartProgress: Double = 0
     private var swipeAccumX: CGFloat = 0
     private var swipeAccumY: CGFloat = 0
     private var swipeVelocityPagesPerSec: Double = 0
     private var lastSwipeEventTime: TimeInterval = 0
-    private var stateCancellable: AnyCancellable?
-    private var editorCancellable: AnyCancellable?
-    private var accessCheckTimer: Timer?
-    private var screenFollowTimer: Timer?
-    private var hotkeyRecoveryWork: DispatchWorkItem?
-    private var workspaceObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var stateCancellable: AnyCancellable?
+    nonisolated(unsafe) private var editorCancellable: AnyCancellable?
+    nonisolated(unsafe) private var lockCancellable: AnyCancellable?
+    nonisolated(unsafe) private var accessCheckTimer: Timer?
+    nonisolated(unsafe) private var screenFollowTimer: Timer?
+    nonisolated(unsafe) private var hotkeyRecoveryWork: DispatchWorkItem?
+    nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
     private var lastTrackedScreenNumber: NSNumber?
     private var lastTrackedVisibleFrame: CGRect = .zero
     private var isUserDraggingPanel = false
@@ -134,7 +141,33 @@ public final class HUDController: NSObject {
         super.init()
     }
 
+    deinit {
+        hotkeyRecoveryWork?.cancel()
+        accessCheckTimer?.invalidate()
+        screenFollowTimer?.invalidate()
+        stateCancellable?.cancel()
+        editorCancellable?.cancel()
+        lockCancellable?.cancel()
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            wsCenter.removeObserver(obs)
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let mon = localKeyMonitor {
+            NSEvent.removeMonitor(mon)
+        }
+        if let mon = localScrollMonitor {
+            NSEvent.removeMonitor(mon)
+        }
+        hotkeyGuard.stop()
+    }
+
     public func show() {
+        if let existing = panel {
+            existing.orderFrontRegardless()
+            return
+        }
+
         captureFrontmostAppIfExternal()
 
         let rootView = HUDRootView(state: state, panelSize: panelSize, shadowInset: shadowInset)
@@ -192,7 +225,6 @@ public final class HUDController: NSObject {
             self.isUserDraggingPanel = true
             self.springSnapper.stop()
             panel.setFrameOrigin(nextOrigin)
-            self.updateHUDHitRectForGestureGuard()
         }
 
         hosting.onDragEnded = { [weak self] releaseVelocity in
@@ -202,7 +234,6 @@ public final class HUDController: NSObject {
         }
 
         panel.orderFrontRegardless()
-        updateHUDHitRectForGestureGuard()
         setupWiring()
         setupScreenFollowing()
         state.startHardwareCapture()
@@ -210,13 +241,18 @@ public final class HUDController: NSObject {
         _ = hotkeyGuard.start()
         // Continuous lightweight watchdog: picks up newly granted Accessibility AND self-heals
         // any CGEventTap disabled or invalidated by WindowServer across display/dock changes.
-        accessCheckTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        let watchdog = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated {
                 self.state.refreshAccessibilityStatus()
                 _ = self.hotkeyGuard.ensureHealthy()
             }
         }
+        watchdog.tolerance = 0.5
+        accessCheckTimer = watchdog
     }
 
     public func close() {
@@ -227,6 +263,12 @@ public final class HUDController: NSObject {
         accessCheckTimer = nil
         screenFollowTimer?.invalidate()
         screenFollowTimer = nil
+        stateCancellable?.cancel()
+        stateCancellable = nil
+        editorCancellable?.cancel()
+        editorCancellable = nil
+        lockCancellable?.cancel()
+        lockCancellable = nil
         let wsCenter = NSWorkspace.shared.notificationCenter
         for obs in workspaceObservers {
             wsCenter.removeObserver(obs)
@@ -243,6 +285,8 @@ public final class HUDController: NSObject {
         }
         hotkeyGuard.stop()
         state.stopHardwareCapture()
+        panel?.contentView = nil
+        hostingView = nil
         panel?.orderOut(nil)
         panel = nil
     }
@@ -311,10 +355,17 @@ public final class HUDController: NSObject {
         }
 
         stateCancellable = state.$phase
-            .combineLatest(state.$anchor, state.$menuPage)
+            .removeDuplicates()
             .receive(on: RunLoop.main)
-            .sink { [weak self] _, _, _ in
-                self?.updateHUDHitRectForGestureGuard()
+            .sink { [weak self] _ in
+                self?.updateScreenFollowTimer()
+            }
+
+        lockCancellable = state.$isHandsFreeLocked
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] locked in
+                self?.hotkeyGuard.setLocked(locked)
             }
 
         // Editors have text fields, so the panel has to become key for typing to land in them
@@ -364,7 +415,29 @@ public final class HUDController: NSObject {
             NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.followActiveScreenIfNeeded(forceImmediate: true)
+                    self?.updateScreenFollowTimer()
                     self?.scheduleHotkeyRecovery(reason: "screenParametersChanged")
+                }
+            }
+        )
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.exitActiveCaptureForSystemEvent()
+                }
+            }
+        )
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.exitActiveCaptureForSystemEvent()
+                }
+            }
+        )
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.exitActiveCaptureForSystemEvent()
                 }
             }
         )
@@ -372,6 +445,7 @@ public final class HUDController: NSObject {
             wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.followActiveScreenIfNeeded(forceImmediate: true)
+                    self?.updateScreenFollowTimer()
                     self?.scheduleHotkeyRecovery(reason: "systemWake")
                 }
             }
@@ -380,17 +454,43 @@ public final class HUDController: NSObject {
             wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.followActiveScreenIfNeeded(forceImmediate: true)
+                    self?.updateScreenFollowTimer()
                     self?.scheduleHotkeyRecovery(reason: "screensWake")
                 }
             }
         )
 
-        // Lightweight screen-follow poll (only acts when pointer moves to a different monitor or Dock/visibleFrame shifts)
-        screenFollowTimer = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.followActiveScreenIfNeeded(forceImmediate: false)
+        updateScreenFollowTimer()
+    }
+
+    private func exitActiveCaptureForSystemEvent() {
+        if state.phase == .armed || state.phase == .recording {
+            state.handleEscape()
+        } else if state.phase != .standby && !state.isOneShotCapture {
+            state.enterStandby()
+        }
+        hotkeyGuard.setSuppressingSystemGestures(false)
+    }
+
+    private func updateScreenFollowTimer() {
+        screenFollowTimer?.invalidate()
+        screenFollowTimer = nil
+
+        // Only poll for cross-display cursor movement in standby when multiple displays are attached.
+        // Single-display Macs rely on app/space/screen-parameter notifications (~0% idle CPU).
+        guard panel != nil, state.phase == .standby, NSScreen.screens.count > 1 else { return }
+
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated {
+                self.followActiveScreenIfNeeded(forceImmediate: false)
             }
         }
+        timer.tolerance = 0.12
+        screenFollowTimer = timer
     }
 
     private func scheduleHotkeyRecovery(reason: String) {
@@ -400,6 +500,7 @@ public final class HUDController: NSObject {
                 guard let self else { return }
                 self.state.refreshAccessibilityStatus()
                 self.hotkeyGuard.recoverAfterSystemChange(reason: reason)
+                self.state.restartHardwareCaptureIfActive()
             }
         }
         hotkeyRecoveryWork = work
@@ -460,10 +561,10 @@ public final class HUDController: NSObject {
                     panel.animator().alphaValue = 1.0
                 }
             } else {
+                panel.alphaValue = 1.0
                 panel.setFrameOrigin(targetOrigin)
                 panel.orderFrontRegardless()
             }
-            updateHUDHitRectForGestureGuard()
         } else {
             // Same monitor, visibleFrame shifted (e.g. Dock auto-hide/show) -> smooth settle
             springSnapper.animate(
@@ -474,9 +575,6 @@ public final class HUDController: NSObject {
                 damping: 32,
                 onUpdate: { [weak self] pt in
                     self?.panel?.setFrameOrigin(pt)
-                },
-                onFinish: { [weak self] in
-                    self?.updateHUDHitRectForGestureGuard()
                 }
             )
         }
@@ -548,9 +646,6 @@ public final class HUDController: NSObject {
             damping: 30,
             onUpdate: { [weak self] pt in
                 self?.panel?.setFrameOrigin(pt)
-            },
-            onFinish: { [weak self] in
-                self?.updateHUDHitRectForGestureGuard()
             }
         )
     }
@@ -558,22 +653,6 @@ public final class HUDController: NSObject {
     private func currentScreenVisibleFrame() -> CGRect {
         let screen = activeTargetScreen()
         return screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-    }
-
-    private func updateHUDHitRectForGestureGuard() {
-        guard let panel else { return }
-        let local = state.anchor.visibleRectInPanel(
-            cardSize: state.visibleCardSize,
-            panelSize: panelSize,
-            shadowInset: shadowInset
-        )
-        let screenRect = CGRect(
-            x: panel.frame.origin.x + local.origin.x,
-            y: panel.frame.origin.y + local.origin.y,
-            width: local.width,
-            height: local.height
-        )
-        hotkeyGuard.updateHUDWindowFrame(screenRect)
     }
 
     /// Keys while the curve editor is open. Text fields receive everything except Escape.
@@ -787,23 +866,22 @@ public final class HUDController: NSObject {
                 state.commitTake()
                 return true
             } else if state.phase == .recording {
-                state.finalizeCurrentTake(autoPasteImmediately: !state.isOneShotCapture)
+                state.finalizeCurrentTake()
                 return true
             }
         case 49: // Space -> Redo (with countdown from Review)
-            if state.phase == .confirmed {
-                state.armWithCountdown()
-                return true
-            } else if state.phase == .standby || state.phase == .menu {
+            if state.phase == .confirmed || state.phase == .menu {
                 state.armWithCountdown()
                 return true
             } else if state.phase == .recording {
-                state.finalizeCurrentTake(autoPasteImmediately: false)
+                state.finalizeCurrentTake()
                 return true
             }
         case 37: // L -> toggle hands-free lock
-            state.setHandsFreeLock(!state.isHandsFreeLocked)
-            return true
+            if state.phase == .armed || state.phase == .recording || state.phase == .confirmed {
+                state.setHandsFreeLock(!state.isHandsFreeLocked)
+                return true
+            }
         default:
             break
         }

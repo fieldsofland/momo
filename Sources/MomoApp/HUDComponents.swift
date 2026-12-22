@@ -308,8 +308,8 @@ public struct MotionKeycapStyle: ButtonStyle {
                 )
                 .scaleEffect(pressed ? 0.985 : 1.0)
                 .offset(y: pressed ? 0.75 : 0)
-                .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: pressed ? 0.065 : 0.14), value: pressed)
-                .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.10), value: isHovered)
+                .animation(pressed ? MotionCurves.keycapPress : MotionCurves.keycapRelease, value: pressed)
+                .animation(MotionCurves.keycapHover, value: isHovered)
                 .onHover { isHovered = $0 }
                 .frame(minHeight: 28) // generous hit target
                 .contentShape(Rectangle())

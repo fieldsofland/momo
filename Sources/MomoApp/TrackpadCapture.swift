@@ -5,9 +5,21 @@ import MomoCore
 
 /// Hardware-backed MacBook multitouch capture with sub-millisecond timing.
 public final class TrackpadCapture: @unchecked Sendable {
-    public var onFrame: (@Sendable (TrackpadFrame) -> Void)?
-
     private let lock = NSLock()
+    private var _onFrame: (@Sendable (TrackpadFrame) -> Void)?
+    public var onFrame: (@Sendable (TrackpadFrame) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onFrame
+        }
+        set {
+            lock.lock()
+            _onFrame = newValue
+            lock.unlock()
+        }
+    }
+
     private var isRunning = false
     private var isHardwareActive = false
     private var padAspectRatio: Double?
@@ -60,6 +72,12 @@ public final class TrackpadCapture: @unchecked Sendable {
         }, selfPtr)
 
         lock.lock()
+        if !isRunning {
+            lock.unlock()
+            if ok { mp_mt_stop() }
+            return false
+        }
+        isRunning = ok
         isHardwareActive = ok
         lock.unlock()
         return ok
@@ -87,19 +105,22 @@ public final class TrackpadCapture: @unchecked Sendable {
                 let mt = ptr[i]
                 // States: 4 = makeTouch, 5 = touching, 6 = breakTouch
                 if mt.state >= 4 && mt.state <= 6 {
-                    let x = max(0.0, min(1.0, Double(mt.normalizedVector.position.x)))
+                    let rawX = Double(mt.normalizedVector.position.x)
+                    let rawY = Double(mt.normalizedVector.position.y)
+                    let x = max(0.0, min(1.0, rawX.isFinite ? rawX : 0.0))
                     // Flip Y so 0 = top of trackpad, 1 = bottom (matches screen & UI canvas)
-                    let y = max(0.0, min(1.0, 1.0 - Double(mt.normalizedVector.position.y)))
-                    let vx = Double(mt.normalizedVector.velocity.x)
-                    let vy = -Double(mt.normalizedVector.velocity.y)
+                    let y = max(0.0, min(1.0, 1.0 - (rawY.isFinite ? rawY : 0.0)))
+                    let rawVx = Double(mt.normalizedVector.velocity.x)
+                    let rawVy = -Double(mt.normalizedVector.velocity.y)
+                    let rawSize = Double(mt.zTotal)
                     let sample = TouchSample(
                         id: Int(mt.identifier),
                         tMs: tMs,
                         x: x,
                         y: y,
-                        vx: vx,
-                        vy: vy,
-                        size: Double(mt.zTotal),
+                        vx: rawVx.isFinite ? rawVx : 0.0,
+                        vy: rawVy.isFinite ? rawVy : 0.0,
+                        size: rawSize.isFinite ? rawSize : 0.0,
                         state: Int(mt.state)
                     )
                     activeTouches.append(sample)
@@ -109,7 +130,7 @@ public final class TrackpadCapture: @unchecked Sendable {
 
         lock.lock()
         let frame = TrackpadFrame(tMs: tMs, touches: activeTouches, padAspectRatio: padAspectRatio)
-        let cb = onFrame
+        let cb = _onFrame
         lock.unlock()
         cb?(frame)
     }
@@ -121,17 +142,17 @@ public final class TrackpadCapture: @unchecked Sendable {
             TouchSample(
                 id: t.id,
                 tMs: tMs,
-                x: max(0.0, min(1.0, t.x)),
-                y: max(0.0, min(1.0, t.y)),
-                vx: t.vx,
-                vy: t.vy,
-                size: t.size,
+                x: max(0.0, min(1.0, t.x.isFinite ? t.x : 0.0)),
+                y: max(0.0, min(1.0, t.y.isFinite ? t.y : 0.0)),
+                vx: t.vx.isFinite ? t.vx : 0.0,
+                vy: t.vy.isFinite ? t.vy : 0.0,
+                size: t.size.isFinite ? t.size : 0.0,
                 state: t.state
             )
         }
         let frame = TrackpadFrame(tMs: tMs, touches: stamped)
         lock.lock()
-        let cb = onFrame
+        let cb = _onFrame
         lock.unlock()
         cb?(frame)
     }

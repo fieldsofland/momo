@@ -1,8 +1,9 @@
 import Foundation
 import AppKit
+import MachO
 import MomoCore
 
-enum OutputFormat: String {
+enum OutputFormat: String, CaseIterable {
     case json
     case css
     case framer
@@ -26,22 +27,31 @@ enum CLIError: LocalizedError {
     }
 }
 
-func printUsage() {
+func writeStderr(_ message: String) {
+    if let data = message.data(using: .utf8) {
+        FileHandle.standardError.write(data)
+    }
+}
+
+func writeStdout(_ message: String) {
+    if let data = message.data(using: .utf8) {
+        FileHandle.standardOutput.write(data)
+    }
+}
+
+func printUsage(to handle: FileHandle = .standardOutput) {
     let usage = """
     Momo — Trackpad Motion Capture HUD, CLI & Local MCP Server
 
     Usage:
-      momo [hud] [--standby] [--context card|sheet|modal|list|canvas|path]
-          Launch the floating Wispr-style corner trackpad HUD.
-          Hold Right Option to capture (Push-to-Talk).
-          Double-tap Right Option (or Right Option + Space) for Hands-Free Lock.
+      momo [hud] [--standby | --open] [--context card|sheet|modal|list|canvas|path] [--time-scale <n>]
+          Launch the floating corner trackpad HUD (defaults to standby pill).
+          Hold Control + ~ (⌃~) to capture (Push-to-Talk).
+          Tap Control + ~ to toggle the Curves & Motion drawer.
+          Trigger + Space for Hands-Free Lock; Esc to cancel and collapse.
 
-      momo record [--context card|sheet|modal|list|canvas|path] [--format json|css|framer|swiftui|reanimated|remotion|ae] [--time-scale 1.0]
-          One-shot capture: pops up the corner HUD, outputs fitted motion data to stdout on Return.
-
-      momo mcp
-          Start the local stdio MCP server (record_motion, list_takes, get_take, analyze_motion,
-          list_presets, add_preset, delete_preset).
+      momo record [--context card|sheet|modal|list|canvas|path] [--format json|css|framer|swiftui|reanimated|remotion|ae] [--time-scale <n>]
+          One-shot capture: opens the corner HUD and outputs fitted motion data to stdout on Return.
 
       momo list
           List recent saved takes in ~/.momo/takes/.
@@ -52,18 +62,148 @@ func printUsage() {
       momo import <path> [--dry-run] [--json] [--max <n>]
           Scan a repository or folder for easing curves and spring presets and import them into Momo.
 
+      momo harness [--dataset ./dataset] [--html <output.html>] [--json-out <output.json>]
+          Run the curve classification & smoothing harness (synthetic or against a captured dataset).
+
       momo collect [--dir ./dataset]
           Open the Dev Dataset Collector window to rapidly record labeled raw trackpad captures.
 
-      momo harness [--dataset ./dataset] [--html <output.html>]
-          Run the curve classification & smoothing harness (synthetic or against your real captured dataset).
+      momo snapshot-ui [--out ./ui-snapshots] [--dataset ./dataset]
+          Render @2x Retina offscreen PNG snapshots of all Momo HUD states and motion previews.
+
+      momo mcp
+          Start the local stdio MCP server exposing 11 tools:
+          record_motion, list_takes, get_take, analyze_motion,
+          list_presets, add_preset, delete_preset,
+          list_recipes, add_recipe, delete_recipe, import_from_codebase.
     """
-    FileHandle.standardError.write((usage + "\n").data(using: .utf8)!)
+    if let data = (usage + "\n").data(using: .utf8) {
+        handle.write(data)
+    }
 }
 
-func parseOption(_ flag: String, in args: [String]) -> String? {
-    guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
-    return args[idx + 1]
+func failCLI(_ message: String, showUsage: Bool = false) -> Never {
+    writeStderr("Error: \(message)\n")
+    if showUsage {
+        writeStderr("\n")
+        printUsage(to: .standardError)
+    }
+    exit(1)
+}
+
+struct ParsedArgs {
+    var options: [String: String] = [:]
+    var flags: Set<String> = []
+    var positionals: [String] = []
+}
+
+func parseCLIArgs(
+    _ tokens: [String],
+    valueOptions: Set<String>,
+    boolFlags: Set<String>,
+    allowPositionals: Bool
+) -> ParsedArgs {
+    var parsed = ParsedArgs()
+    var i = 0
+    while i < tokens.count {
+        let token = tokens[i]
+        if valueOptions.contains(token) {
+            guard i + 1 < tokens.count else {
+                failCLI("Missing value for option \(token).")
+            }
+            let next = tokens[i + 1]
+            if next.hasPrefix("-") && !next.isEmpty {
+                // Reject consuming another flag as an option value (allow negative numbers only when not a flag)
+                if Double(next) == nil {
+                    failCLI("Missing value for option \(token) (found flag \(next)).")
+                }
+            }
+            parsed.options[token] = next
+            i += 2
+        } else if boolFlags.contains(token) {
+            parsed.flags.insert(token)
+            i += 1
+        } else if token.hasPrefix("-") {
+            failCLI("Unknown option \(token).", showUsage: true)
+        } else {
+            guard allowPositionals else {
+                failCLI("Unexpected argument \(token).", showUsage: true)
+            }
+            parsed.positionals.append(token)
+            i += 1
+        }
+    }
+    return parsed
+}
+
+func parseContext(_ raw: String?) -> StageContext? {
+    guard let raw else { return nil }
+    guard let ctx = StageContext(rawValue: raw.lowercased()) else {
+        let allowed = StageContext.allCases.map(\.rawValue).joined(separator: ", ")
+        failCLI("Invalid --context '\(raw)'. Expected one of: \(allowed).")
+    }
+    return ctx
+}
+
+func parseOutputFormat(_ raw: String?) -> OutputFormat {
+    guard let raw else { return .json }
+    guard let fmt = OutputFormat(rawValue: raw.lowercased()) else {
+        let allowed = OutputFormat.allCases.map(\.rawValue).joined(separator: ", ")
+        failCLI("Invalid --format '\(raw)'. Expected one of: \(allowed).")
+    }
+    return fmt
+}
+
+func parseTimeScale(_ raw: String?) -> Double {
+    guard let raw else { return 1.0 }
+    guard let value = Double(raw), value.isFinite, value > 0 else {
+        failCLI("Invalid --time-scale '\(raw)'. Expected a finite number greater than 0.")
+    }
+    return value
+}
+
+func parseMaxResults(_ raw: String?) -> Int {
+    guard let raw else { return 40 }
+    guard let value = Int(raw), value > 0 else {
+        failCLI("Invalid --max '\(raw)'. Expected an integer greater than 0.")
+    }
+    return value
+}
+
+func resolveSelfExecutableURL() -> URL {
+    if let url = Bundle.main.executableURL {
+        return url.resolvingSymlinksInPath()
+    }
+    var size: UInt32 = 0
+    _ = _NSGetExecutablePath(nil, &size)
+    if size > 0 {
+        var buffer = [CChar](repeating: 0, count: Int(size))
+        if _NSGetExecutablePath(&buffer, &size) == 0 {
+            let path = buffer.withUnsafeBufferPointer { ptr in
+                String(cString: ptr.baseAddress!)
+            }
+            return URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        }
+    }
+    return URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+}
+
+@MainActor
+private func stopAppSynchronously(_ app: NSApplication) {
+    app.stop(nil)
+    if let event = NSEvent.otherEvent(
+        with: .applicationDefined,
+        location: .zero,
+        modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: 0,
+        context: nil,
+        subtype: 0,
+        data1: 0,
+        data2: 0
+    ) {
+        app.postEvent(event, atStart: true)
+    }
 }
 
 @MainActor
@@ -81,12 +221,16 @@ private final class MomoAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @MainActor
-func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext, timeScale: Double, format: OutputFormat) -> Int32 {
+func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext?, timeScale: Double, format: OutputFormat) -> Int32 {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
 
-    let state = MomoState(oneShot: oneShot, initialContext: context, startInStandby: startInStandby)
-    _ = timeScale
+    let state = MomoState(
+        oneShot: oneShot,
+        initialContext: context,
+        timeScale: timeScale,
+        startInStandby: startInStandby
+    )
     let controller = HUDController(state: state)
     let appDelegate = MomoAppDelegate {
         if state.phase == .standby {
@@ -101,13 +245,13 @@ func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext, timeS
     state.onCommit = { analysis in
         committedAnalysis = analysis
         controller.close()
-        app.stop(nil)
+        stopAppSynchronously(app)
     }
 
     state.onCancel = {
         exitCode = 1
         controller.close()
-        app.stop(nil)
+        stopAppSynchronously(app)
     }
 
     controller.show()
@@ -142,10 +286,14 @@ func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext, timeS
     return exitCode
 }
 
-func runMCPMode(executablePath: String) {
+func runMCPMode(executableURL: URL) {
+    final class DataBox: @unchecked Sendable {
+        var data = Data()
+    }
+
     let server = MCPServer { context, timeScale in
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.executableURL = executableURL
         process.arguments = [
             "record",
             "--context", context.rawValue,
@@ -159,12 +307,22 @@ func runMCPMode(executablePath: String) {
         process.standardError = stderrPipe
 
         try process.run()
+
+        // Drain stderr concurrently so a verbose child can never fill the 64KB pipe buffer and deadlock.
+        let stderrBox = DataBox()
+        let stderrGroup = DispatchGroup()
+        stderrGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            stderrBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            stderrGroup.leave()
+        }
+
         let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        stderrGroup.wait()
         process.waitUntilExit()
 
         guard process.terminationStatus == 0 else {
-            let errText = String(data: stderrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let errText = String(data: stderrBox.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if errText.isEmpty {
                 throw CLIError.captureCancelled
             }
@@ -189,20 +347,22 @@ func runCollectorApp(directory: URL) -> Int32 {
 
 // MARK: - Main Entrypoint
 
-let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
+let args = Array(CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") })
 let command = args.first ?? "hud"
+let subArgs = args.count > 1 ? Array(args.dropFirst()) : []
 
 switch command {
 case "-h", "--help", "help":
-    printUsage()
+    printUsage(to: .standardOutput)
     exit(0)
 
 case "mcp":
-    let execPath = CommandLine.arguments[0]
-    runMCPMode(executablePath: execPath)
+    _ = parseCLIArgs(subArgs, valueOptions: [], boolFlags: [], allowPositionals: false)
+    runMCPMode(executableURL: resolveSelfExecutableURL())
     exit(0)
 
 case "list":
+    _ = parseCLIArgs(subArgs, valueOptions: [], boolFlags: [], allowPositionals: false)
     let takes = TakeStore().list(limit: 20)
     if takes.isEmpty {
         print("No saved takes yet. Run `momo` or `momo record` to capture one.")
@@ -214,32 +374,38 @@ case "list":
     exit(0)
 
 case "show":
-    guard args.count >= 2 else {
-        FileHandle.standardError.write("Missing take ID. Usage: momo show <id>\n".data(using: .utf8)!)
-        exit(1)
+    let parsed = parseCLIArgs(subArgs, valueOptions: [], boolFlags: [], allowPositionals: true)
+    guard parsed.positionals.count == 1 else {
+        failCLI("Usage: momo show <id>")
     }
+    let takeId = parsed.positionals[0]
     do {
-        let take = try TakeStore().load(id: args[1])
+        let take = try TakeStore().load(id: takeId)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(take)
         print(String(data: data, encoding: .utf8) ?? "{}")
         exit(0)
     } catch {
-        FileHandle.standardError.write("Could not load take \(args[1]): \(error.localizedDescription)\n".data(using: .utf8)!)
+        writeStderr("Could not load take \(takeId): \(error.localizedDescription)\n")
         exit(1)
     }
 
 case "import":
-    guard args.count >= 2 else {
-        FileHandle.standardError.write("Missing path. Usage: momo import <directory-or-file> [--dry-run] [--json] [--max <n>]\n".data(using: .utf8)!)
-        exit(1)
+    let parsed = parseCLIArgs(
+        subArgs,
+        valueOptions: ["--max"],
+        boolFlags: ["--dry-run", "--json"],
+        allowPositionals: true
+    )
+    guard parsed.positionals.count == 1 else {
+        failCLI("Usage: momo import <directory-or-file> [--dry-run] [--json] [--max <n>]")
     }
-    let rawPath = (args[1] as NSString).expandingTildeInPath
+    let rawPath = (parsed.positionals[0] as NSString).expandingTildeInPath
     let targetURL = URL(fileURLWithPath: rawPath)
-    let dryRun = args.contains("--dry-run")
-    let asJSON = args.contains("--json")
-    let maxResults = parseOption("--max", in: args).flatMap(Int.init) ?? 40
+    let dryRun = parsed.flags.contains("--dry-run")
+    let asJSON = parsed.flags.contains("--json")
+    let maxResults = parseMaxResults(parsed.options["--max"])
     do {
         let report = try CodebaseMotionImporter.importDirectory(
             at: targetURL,
@@ -279,12 +445,13 @@ case "import":
         }
         exit(0)
     } catch {
-        FileHandle.standardError.write("Import failed: \(error.localizedDescription)\n".data(using: .utf8)!)
+        writeStderr("Import failed: \(error.localizedDescription)\n")
         exit(1)
     }
 
 case "collect":
-    let dirPath = parseOption("--dir", in: args) ?? FileManager.default.currentDirectoryPath + "/dataset"
+    let parsed = parseCLIArgs(subArgs, valueOptions: ["--dir"], boolFlags: [], allowPositionals: false)
+    let dirPath = parsed.options["--dir"] ?? FileManager.default.currentDirectoryPath + "/dataset"
     let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
     let code = MainActor.assumeIsolated {
         runCollectorApp(directory: dirURL)
@@ -292,8 +459,9 @@ case "collect":
     exit(code)
 
 case "snapshot-ui":
-    let outPath = parseOption("--out", in: args) ?? FileManager.default.currentDirectoryPath + "/ui-snapshots"
-    let dsPath = parseOption("--dataset", in: args)
+    let parsed = parseCLIArgs(subArgs, valueOptions: ["--out", "--dataset"], boolFlags: [], allowPositionals: false)
+    let outPath = parsed.options["--out"] ?? FileManager.default.currentDirectoryPath + "/ui-snapshots"
+    let dsPath = parsed.options["--dataset"]
     let outURL = URL(fileURLWithPath: outPath, isDirectory: true)
     let dsURL = dsPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
     let specs = MainActor.assumeIsolated {
@@ -305,8 +473,9 @@ case "snapshot-ui":
     exit(0)
 
 case "harness":
+    let parsed = parseCLIArgs(subArgs, valueOptions: ["--dataset", "--html", "--json-out"], boolFlags: [], allowPositionals: false)
     let results: [HarnessCaseResult]
-    if let datasetPath = parseOption("--dataset", in: args) {
+    if let datasetPath = parsed.options["--dataset"] {
         results = GestureHarness.runDataset(directory: URL(fileURLWithPath: datasetPath, isDirectory: true))
     } else {
         results = GestureHarness.runAll()
@@ -318,7 +487,7 @@ case "harness":
         print("[\(tag)] \(r.name) -> \(r.actualKind.displayTitle)  \(r.analysis.promptReference)")
     }
     print("Summary: \(results.count - failed) / \(results.count) passing")
-    if let jsonOut = parseOption("--json-out", in: args) {
+    if let jsonOut = parsed.options["--json-out"] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let analyses = results.map(\.analysis)
@@ -327,7 +496,7 @@ case "harness":
             print("Wrote analyzed JSON array to \(jsonOut)")
         }
     }
-    if let htmlPath = parseOption("--html", in: args) {
+    if let htmlPath = parsed.options["--html"] {
         let html = GestureHarness.renderHTMLReport(results: results)
         try? html.write(toFile: htmlPath, atomically: true, encoding: .utf8)
         print("Wrote visual harness report to \(htmlPath)")
@@ -335,37 +504,51 @@ case "harness":
     exit(failed == 0 ? 0 : 1)
 
 case "record":
-    let ctxStr = parseOption("--context", in: args)?.lowercased() ?? "card"
-    let ctx = StageContext(rawValue: ctxStr) ?? .card
-    let fmtStr = parseOption("--format", in: args)?.lowercased() ?? "json"
-    let fmt = OutputFormat(rawValue: fmtStr) ?? .json
-    let timeScale = parseOption("--time-scale", in: args).flatMap(Double.init) ?? 1.0
+    let parsed = parseCLIArgs(
+        subArgs,
+        valueOptions: ["--context", "--format", "--time-scale"],
+        boolFlags: [],
+        allowPositionals: false
+    )
+    let ctx = parseContext(parsed.options["--context"])
+    let fmt = parseOutputFormat(parsed.options["--format"])
+    let timeScale = parseTimeScale(parsed.options["--time-scale"])
     let code = MainActor.assumeIsolated {
         runHUDApp(oneShot: true, startInStandby: false, context: ctx, timeScale: timeScale, format: fmt)
     }
     exit(code)
 
 case "hud":
-    let ctxStr = parseOption("--context", in: args)?.lowercased() ?? "card"
-    let ctx = StageContext(rawValue: ctxStr) ?? .card
-    let standby = !args.contains("--open")
-    let timeScale = parseOption("--time-scale", in: args).flatMap(Double.init) ?? 1.0
+    let parsed = parseCLIArgs(
+        subArgs,
+        valueOptions: ["--context", "--time-scale"],
+        boolFlags: ["--standby", "--open"],
+        allowPositionals: false
+    )
+    let ctx = parseContext(parsed.options["--context"])
+    let standby = !parsed.flags.contains("--open")
+    let timeScale = parseTimeScale(parsed.options["--time-scale"])
     let code = MainActor.assumeIsolated {
         runHUDApp(oneShot: false, startInStandby: standby, context: ctx, timeScale: timeScale, format: .json)
     }
     exit(code)
 
 default:
-    // Allow flags directly without "hud" subcommand
+    // Allow known HUD flags directly without the "hud" subcommand; reject any unknown flags.
     if command.hasPrefix("-") {
-        let ctxStr = parseOption("--context", in: args)?.lowercased() ?? "card"
-        let ctx = StageContext(rawValue: ctxStr) ?? .card
-        let standby = !args.contains("--open")
+        let parsed = parseCLIArgs(
+            args,
+            valueOptions: ["--context", "--time-scale"],
+            boolFlags: ["--standby", "--open"],
+            allowPositionals: false
+        )
+        let ctx = parseContext(parsed.options["--context"])
+        let standby = !parsed.flags.contains("--open")
+        let timeScale = parseTimeScale(parsed.options["--time-scale"])
         let code = MainActor.assumeIsolated {
-            runHUDApp(oneShot: false, startInStandby: standby, context: ctx, timeScale: 1.0, format: .json)
+            runHUDApp(oneShot: false, startInStandby: standby, context: ctx, timeScale: timeScale, format: .json)
         }
         exit(code)
     }
-    printUsage()
-    exit(1)
+    failCLI("Unknown command '\(command)'.", showUsage: true)
 }

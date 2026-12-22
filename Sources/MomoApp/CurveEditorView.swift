@@ -93,6 +93,7 @@ struct CurveEditorView: View {
                 label: "Preview Speed in Milliseconds",
                 icon: .duration,
                 value: model.easingDurationMs,
+                readValue: { model.easingDurationMs },
                 range: CurveEditorModel.durationRange,
                 step: 5,
                 scrubSensitivity: 1.5,
@@ -124,6 +125,7 @@ struct CurveEditorView: View {
             label: label,
             icon: icon,
             value: model.points[keyPath: key],
+            readValue: { model.points[keyPath: key] },
             range: range,
             step: 0.01,
             scrubSensitivity: 0.003,
@@ -169,6 +171,7 @@ struct CurveEditorView: View {
                 label: label,
                 icon: icon,
                 value: model.spring[keyPath: key],
+                readValue: { model.spring[keyPath: key] },
                 range: range,
                 step: step,
                 scrubSensitivity: scrub,
@@ -244,34 +247,33 @@ private struct CurveEditorStage: View {
 
     var body: some View {
         GeometryReader { geo in
-            let values = model.sampledValues()
+            let sampled = model.sampledCurveData()
             let plot = PlotGeometry(
-                size: CGSize(width: geo.size.width, height: geo.size.height - Self.railHeight),
-                valueRange: valueRange(values)
+                size: CGSize(width: geo.size.width, height: max(1, geo.size.height - Self.railHeight)),
+                valueRange: valueRange(sampled)
             )
             let rail = RailGeometry(
                 width: geo.size.width,
                 y: geo.size.height - Self.railHeight * 0.5 - 2,
-                low: min(-0.08, values.min() ?? 0),
-                high: max(1.22, values.max() ?? 1)
+                low: min(-0.08, sampled.minValue),
+                high: max(1.22, sampled.maxValue)
             )
 
             ZStack(alignment: .topLeading) {
                 EtchedGlassSurface(finish: finish, cornerRadius: 12)
 
-                Canvas { ctx, _ in
-                    drawGrid(&ctx, plot: plot)
-                    drawCurve(&ctx, plot: plot, values: values)
-                    drawRail(&ctx, rail: rail)
-                }
+                StaticCurvePlotCanvas(
+                    mode: model.mode,
+                    points: model.points,
+                    spring: model.spring,
+                    plotSpanMs: model.plotSpanMs,
+                    plot: plot,
+                    rail: rail,
+                    finish: finish,
+                    values: sampled.values
+                )
+                .equatable()
                 .allowsHitTesting(false)
-
-                // Click the preview rail anytime for an extra replay pass
-                Color.clear
-                    .contentShape(Rectangle())
-                    .frame(width: geo.size.width, height: Self.railHeight)
-                    .offset(y: geo.size.height - Self.railHeight)
-                    .onTapGesture { model.replay() }
 
                 if model.mode == .easing {
                     tangentHandles(plot: plot)
@@ -282,7 +284,7 @@ private struct CurveEditorStage: View {
                     let frame = model.previewFrame(at: date)
                     let value = model.value(atMs: frame.ms)
                     return MotionSpecimen.Pose(
-                        dot: plot.point(t: frame.ms / model.plotSpanMs, value: value),
+                        dot: plot.point(t: frame.ms / max(1e-6, model.plotSpanMs), value: value),
                         card: CGPoint(x: rail.x(value), y: rail.y),
                         opacity: frame.opacity
                     )
@@ -319,74 +321,13 @@ private struct CurveEditorStage: View {
     }
 
     /// Generous headroom by default, stretching further for extreme handles or bouncy springs so nothing clips.
-    private func valueRange(_ values: [Double]) -> ClosedRange<Double> {
+    private func valueRange(_ sampled: CurveEditorModel.SampledCurveData) -> ClosedRange<Double> {
         switch model.mode {
         case .easing:
             let p = model.points
             return min(-0.4, p.y1, p.y2)...max(1.5, p.y1, p.y2)
         case .spring:
-            return min(-0.12, (values.min() ?? 0) - 0.06)...max(1.35, (values.max() ?? 1) + 0.08)
-        }
-    }
-
-    // MARK: Static Drawing
-
-    private func drawGrid(_ ctx: inout GraphicsContext, plot: PlotGeometry) {
-        func line(_ a: CGPoint, _ b: CGPoint, _ color: Color, dash: [CGFloat] = []) {
-            var path = Path()
-            path.move(to: a)
-            path.addLine(to: b)
-            ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 0.75, dash: dash))
-        }
-        let top = plot.inset.height - 4
-        let bottom = plot.size.height - plot.inset.height + 4
-
-        // Time gridlines: quarters for easing, round milliseconds for springs
-        let ticks: [(t: Double, label: String?)]
-        if model.mode == .easing {
-            ticks = (0...4).map { (Double($0) / 4.0, nil) }
-        } else {
-            let span = model.plotSpanMs
-            let step = [50.0, 100, 200, 250, 500, 1000, 2000, 5000].first { span / $0 <= 5.5 } ?? 10_000
-            ticks = stride(from: 0, through: span, by: step).map { ($0 / span, $0 == 0 ? nil : "\(Int($0))") }
-        }
-        for tick in ticks {
-            let x = plot.point(t: tick.t, value: 0).x
-            line(CGPoint(x: x, y: top), CGPoint(x: x, y: bottom), finish.padGridLine)
-            if let label = tick.label {
-                let text = ctx.resolve(
-                    Text(label)
-                        .font(.system(size: 9).monospacedDigit())
-                        .foregroundStyle(finish.secondaryInk.opacity(0.8))
-                )
-                ctx.draw(text, at: CGPoint(x: x + 3, y: bottom), anchor: .bottomLeading)
-            }
-        }
-
-        // Start and target hairlines
-        line(plot.point(t: 0, value: 0), plot.point(t: 1, value: 0), finish.primaryInk.opacity(0.12))
-        line(plot.point(t: 0, value: 1), plot.point(t: 1, value: 1), finish.primaryInk.opacity(0.22), dash: [3, 3])
-    }
-
-    private func drawCurve(_ ctx: inout GraphicsContext, plot: PlotGeometry, values: [Double]) {
-        var path = Path()
-        for (i, value) in values.enumerated() {
-            let p = plot.point(t: Double(i) / Double(values.count - 1), value: value)
-            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
-        }
-        ctx.stroke(
-            path,
-            with: .color(finish.settledCurveInk.opacity(0.84)),
-            style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
-        )
-    }
-
-    private func drawRail(_ ctx: inout GraphicsContext, rail: RailGeometry) {
-        let groove = CGRect(x: rail.inset - 13, y: rail.y - 2, width: rail.width - (rail.inset - 13) * 2, height: 4)
-        ctx.fill(Path(roundedRect: groove, cornerRadius: 2), with: .color(finish.recessedCapsuleFill))
-        for (value, color) in [(0.0, finish.primaryInk.opacity(0.22)), (1.0, finish.primaryInk.opacity(0.38))] {
-            let tick = CGRect(x: rail.x(value) - 0.5, y: rail.y - 11, width: 1, height: 22)
-            ctx.fill(Path(tick), with: .color(color))
+            return min(-0.12, sampled.minValue - 0.06)...max(1.35, sampled.maxValue + 0.08)
         }
     }
 
@@ -549,30 +490,125 @@ private struct CurveEditorStage: View {
     }
 }
 
-private struct PlotGeometry {
+private struct StaticCurvePlotCanvas: View, Equatable {
+    let mode: CurveEditorModel.Mode
+    let points: BezierControlPoints
+    let spring: SpringPhysics
+    let plotSpanMs: Double
+    let plot: PlotGeometry
+    let rail: RailGeometry
+    let finish: MacBookFinish
+    let values: [Double]
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.mode == rhs.mode
+            && lhs.points == rhs.points
+            && lhs.spring == rhs.spring
+            && lhs.plotSpanMs == rhs.plotSpanMs
+            && lhs.plot == rhs.plot
+            && lhs.rail == rhs.rail
+            && lhs.finish == rhs.finish
+    }
+
+    var body: some View {
+        Canvas { ctx, _ in
+            drawGrid(&ctx)
+            drawCurve(&ctx)
+            drawRail(&ctx)
+        }
+    }
+
+    private func drawGrid(_ ctx: inout GraphicsContext) {
+        func line(_ a: CGPoint, _ b: CGPoint, _ color: Color, dash: [CGFloat] = []) {
+            var path = Path()
+            path.move(to: a)
+            path.addLine(to: b)
+            ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 0.75, dash: dash))
+        }
+        let top = plot.inset.height - 4
+        let bottom = plot.size.height - plot.inset.height + 4
+
+        // Time gridlines: quarters for easing, round milliseconds for springs
+        let ticks: [(t: Double, label: String?)]
+        if mode == .easing {
+            ticks = (0...4).map { (Double($0) / 4.0, nil) }
+        } else {
+            let span = max(1, plotSpanMs)
+            let step = [50.0, 100, 200, 250, 500, 1000, 2000, 5000].first { span / $0 <= 5.5 } ?? 10_000
+            ticks = stride(from: 0, through: span, by: step).map { ($0 / span, $0 == 0 ? nil : "\(Int($0))") }
+        }
+        for tick in ticks {
+            let x = plot.point(t: tick.t, value: 0).x
+            line(CGPoint(x: x, y: top), CGPoint(x: x, y: bottom), finish.padGridLine)
+            if let label = tick.label {
+                let text = ctx.resolve(
+                    Text(label)
+                        .font(.system(size: 9).monospacedDigit())
+                        .foregroundStyle(finish.secondaryInk.opacity(0.8))
+                )
+                ctx.draw(text, at: CGPoint(x: x + 3, y: bottom), anchor: .bottomLeading)
+            }
+        }
+
+        // Start and target hairlines
+        line(plot.point(t: 0, value: 0), plot.point(t: 1, value: 0), finish.primaryInk.opacity(0.12))
+        line(plot.point(t: 0, value: 1), plot.point(t: 1, value: 1), finish.primaryInk.opacity(0.22), dash: [3, 3])
+    }
+
+    private func drawCurve(_ ctx: inout GraphicsContext) {
+        guard values.count >= 2 else { return }
+        var path = Path()
+        let denom = Double(values.count - 1)
+        for (i, value) in values.enumerated() {
+            let p = plot.point(t: Double(i) / denom, value: value)
+            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+        }
+        ctx.stroke(
+            path,
+            with: .color(finish.settledCurveInk.opacity(0.84)),
+            style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+        )
+    }
+
+    private func drawRail(_ ctx: inout GraphicsContext) {
+        let grooveWidth = max(1, rail.width - (rail.inset - 13) * 2)
+        let groove = CGRect(x: rail.inset - 13, y: rail.y - 2, width: grooveWidth, height: 4)
+        ctx.fill(Path(roundedRect: groove, cornerRadius: 2), with: .color(finish.recessedCapsuleFill))
+        for (value, color) in [(0.0, finish.primaryInk.opacity(0.22)), (1.0, finish.primaryInk.opacity(0.38))] {
+            let tick = CGRect(x: rail.x(value) - 0.5, y: rail.y - 11, width: 1, height: 22)
+            ctx.fill(Path(tick), with: .color(color))
+        }
+    }
+}
+
+private struct PlotGeometry: Equatable {
     let size: CGSize
     let valueRange: ClosedRange<Double>
     let inset = CGSize(width: 18, height: 12)
 
     func point(t: Double, value: Double) -> CGPoint {
-        let span = valueRange.upperBound - valueRange.lowerBound
+        let span = max(1e-6, valueRange.upperBound - valueRange.lowerBound)
+        let plotW = max(1, size.width - inset.width * 2)
+        let plotH = max(1, size.height - inset.height * 2)
         return CGPoint(
-            x: inset.width + CGFloat(t) * (size.width - inset.width * 2),
-            y: inset.height + CGFloat((valueRange.upperBound - value) / span) * (size.height - inset.height * 2)
+            x: inset.width + CGFloat(t) * plotW,
+            y: inset.height + CGFloat((valueRange.upperBound - value) / span) * plotH
         )
     }
 
     func value(at point: CGPoint) -> (t: Double, value: Double) {
-        let span = valueRange.upperBound - valueRange.lowerBound
+        let span = max(1e-6, valueRange.upperBound - valueRange.lowerBound)
+        let plotW = max(1, size.width - inset.width * 2)
+        let plotH = max(1, size.height - inset.height * 2)
         return (
-            Double((point.x - inset.width) / (size.width - inset.width * 2)),
-            valueRange.upperBound - Double((point.y - inset.height) / (size.height - inset.height * 2)) * span
+            Double((point.x - inset.width) / plotW),
+            valueRange.upperBound - Double((point.y - inset.height) / plotH) * span
         )
     }
 }
 
 /// Maps travel onto the preview rail, compressing it just enough that overshoot stays on the glass.
-private struct RailGeometry {
+private struct RailGeometry: Equatable {
     let width: CGFloat
     let y: CGFloat
     let low: Double
@@ -580,7 +616,9 @@ private struct RailGeometry {
     let inset: CGFloat = 28
 
     func x(_ value: Double) -> CGFloat {
-        inset + CGFloat((value - low) / (high - low)) * (width - inset * 2)
+        let span = max(1e-6, high - low)
+        let railW = max(1, width - inset * 2)
+        return inset + CGFloat((value - low) / span) * railW
     }
 }
 
@@ -798,6 +836,7 @@ enum ScrubIconKind {
 private struct ScrubIconBadge: View {
     let kind: ScrubIconKind
     let value: Double
+    let readValue: (() -> Double)?
     let range: ClosedRange<Double>
     let step: Double
     let sensitivity: Double
@@ -818,6 +857,7 @@ private struct ScrubIconBadge: View {
 
             ScrubHitView(
                 value: value,
+                readValue: readValue,
                 range: range,
                 step: step,
                 sensitivity: sensitivity,
@@ -956,6 +996,7 @@ private struct ScrubIconBadge: View {
 /// inside a floating NSPanel even right beside an NSTextField, and tracks smoothly across the full screen.
 private struct ScrubHitView: NSViewRepresentable {
     let value: Double
+    let readValue: (() -> Double)?
     let range: ClosedRange<Double>
     let step: Double
     let sensitivity: Double
@@ -970,6 +1011,7 @@ private struct ScrubHitView: NSViewRepresentable {
 
     func updateNSView(_ view: ScrubNSView, context: Context) {
         view.value = value
+        view.readValue = readValue
         view.range = range
         view.step = step
         view.sensitivity = sensitivity
@@ -983,6 +1025,7 @@ private struct ScrubHitView: NSViewRepresentable {
 
     final class ScrubNSView: NSView {
         var value: Double = 0
+        var readValue: (() -> Double)?
         var range: ClosedRange<Double> = 0...1
         var step: Double = 0.01
         var sensitivity: Double = 0.003
@@ -999,6 +1042,15 @@ private struct ScrubHitView: NSViewRepresentable {
         private var isDragging = false
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil && isDragging {
+                isDragging = false
+                onScrubStateChange?(false)
+                NSCursor.arrow.set()
+            }
+        }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -1043,7 +1095,9 @@ private struct ScrubHitView: NSViewRepresentable {
             window?.makeFirstResponder(nil)
             isDragging = true
             dragStartMouseX = NSEvent.mouseLocation.x
-            dragStartValue = value
+            let committed = readValue?() ?? value
+            value = committed
+            dragStartValue = committed
             onScrubStateChange?(true)
             NSCursor.resizeLeftRight.set()
         }
@@ -1087,6 +1141,7 @@ struct NumericField: View {
     let label: String
     var icon: ScrubIconKind? = nil
     let value: Double
+    var readValue: (() -> Double)? = nil
     let range: ClosedRange<Double>
     let step: Double
     var scrubSensitivity: Double = 0.003
@@ -1116,6 +1171,7 @@ struct NumericField: View {
                     ScrubIconBadge(
                         kind: icon,
                         value: value,
+                        readValue: readValue,
                         range: range,
                         step: step,
                         sensitivity: scrubSensitivity,

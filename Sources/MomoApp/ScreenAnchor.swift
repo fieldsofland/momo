@@ -130,7 +130,7 @@ public enum ScreenAnchor: String, Codable, CaseIterable, Sendable {
 /// Smooth 120Hz critically-tuned spring animator for snapping the floating panel cleanly to screen edges.
 @MainActor
 public final class WindowSpringSnapper {
-    private var timer: Timer?
+    nonisolated(unsafe) private var timer: Timer?
     private var current: CGPoint = .zero
     private var velocity: CGPoint = .zero
     private var target: CGPoint = .zero
@@ -139,6 +139,10 @@ public final class WindowSpringSnapper {
     private var onFinish: (() -> Void)?
 
     public init() {}
+
+    deinit {
+        timer?.invalidate()
+    }
 
     public func stop() {
         timer?.invalidate()
@@ -162,9 +166,13 @@ public final class WindowSpringSnapper {
         self.onFinish = onFinish
         lastTick = ProcessInfo.processInfo.systemUptime
 
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.step(stiffness: stiffness, damping: damping)
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 120.0, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated {
+                self.step(stiffness: stiffness, damping: damping)
             }
         }
     }

@@ -20,23 +20,123 @@ public enum UISnapshotHarness {
 
         try? FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
 
-        // Load real captures if available
+        // Load only the 5 dataset captures referenced by snapshot specs (falling back to full load if filenames differ)
+        let neededIds: Set<String> = ["mp_y52vqg", "mp_dekpba", "mp_83rucr", "mp_hdg5st", "mp_n893ne"]
         var framesById: [String: [TrackpadFrame]] = [:]
         if let dsDir = datasetDirectory {
-            for cap in DatasetStore(directory: dsDir).loadAll() {
-                framesById[cap.id] = cap.frames
+            let decoder = JSONDecoder()
+            if let urls = try? FileManager.default.contentsOfDirectory(at: dsDir, includingPropertiesForKeys: nil) {
+                for url in urls where url.pathExtension == "json" {
+                    let fname = url.lastPathComponent
+                    guard neededIds.contains(where: { fname.contains($0) }) else { continue }
+                    if let data = try? Data(contentsOf: url),
+                       let cap = try? decoder.decode(LabeledCapture.self, from: data) {
+                        framesById[cap.id] = cap.frames
+                    }
+                }
+            }
+            if framesById.count < neededIds.count {
+                for cap in DatasetStore(directory: dsDir).loadAll() where neededIds.contains(cap.id) {
+                    framesById[cap.id] = cap.frames
+                }
             }
         }
 
+        var analyzedCache: [String: (frames: [TrackpadFrame], analysis: MotionAnalysis)] = [:]
         func analyzeCapture(id: String) -> (frames: [TrackpadFrame], analysis: MotionAnalysis)? {
+            if let cached = analyzedCache[id] {
+                return cached
+            }
             guard let frames = framesById[id], !frames.isEmpty,
                   let analysis = MotionAnalyzer.analyze(frames: frames, id: id) else {
                 return nil
             }
-            return (frames, analysis)
+            let entry = (frames, analysis)
+            analyzedCache[id] = entry
+            return entry
         }
 
+        // Load presets & recipes once instead of re-reading disk 27 times
+        let sharedPresetStore = PresetStore()
+        let sharedRecipeStore = RecipeStore()
+        let preloadedPresets = sharedPresetStore.allPresets()
+        let preloadedRecipes = sharedRecipeStore.allRecipes()
+
+        // Reuse a single offscreen borderless NSWindow so AppKit ScrollView, Menu, shadows,
+        // and Retina backing scale render 100% identically to the live macOS app without per-shot window churn.
+        let sharedWindow = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 420, height: 420),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        sharedWindow.isOpaque = true
+        sharedWindow.appearance = NSAppearance(named: .darkAqua)
+        sharedWindow.orderBack(nil)
+        defer {
+            sharedWindow.contentView = nil
+            sharedWindow.orderOut(nil)
+        }
+
+        let encodeGroup = DispatchGroup()
+        let encodeQueue = DispatchQueue.global(qos: .userInitiated)
+
         var results: [SnapshotSpec] = []
+
+        func renderView<V: View>(
+            _ view: V,
+            stageW: CGFloat,
+            stageH: CGFloat,
+            settleSeconds: TimeInterval,
+            filename: String,
+            title: String,
+            subtitle: String
+        ) {
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: stageW, height: stageH)
+            hosting.appearance = NSAppearance(named: .darkAqua)
+
+            sharedWindow.setFrame(NSRect(x: -10000, y: -10000, width: stageW, height: stageH), display: false)
+            sharedWindow.contentView = hosting
+
+            // Flush SwiftUI layout + display pass cleanly
+            hosting.layoutSubtreeIfNeeded()
+            if settleSeconds > 0 {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: settleSeconds))
+            } else {
+                RunLoop.current.run(mode: .default, before: Date.distantPast)
+            }
+            hosting.layoutSubtreeIfNeeded()
+
+            let scale: CGFloat = 2.0
+            let pxW = Int(stageW * scale)
+            let pxH = Int(stageH * scale)
+            if let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pxW,
+                pixelsHigh: pxH,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ) {
+                rep.size = NSSize(width: stageW, height: stageH)
+                hosting.cacheDisplay(in: hosting.bounds, to: rep)
+                let outURL = outputDirectory.appendingPathComponent(filename)
+                nonisolated(unsafe) let bitmap = rep
+                encodeGroup.enter()
+                encodeQueue.async {
+                    if let png = bitmap.representation(using: .png, properties: [:]) {
+                        try? png.write(to: outURL)
+                    }
+                    encodeGroup.leave()
+                }
+                results.append(SnapshotSpec(filename: filename, title: title, subtitle: subtitle))
+            }
+        }
 
         func captureState(
             filename: String,
@@ -44,7 +144,14 @@ public enum UISnapshotHarness {
             subtitle: String,
             configure: (MomoState) -> Void
         ) {
-            let state = MomoState(oneShot: false, startInStandby: true)
+            let state = MomoState(
+                oneShot: false,
+                startInStandby: true,
+                presetStore: sharedPresetStore,
+                recipeStore: sharedRecipeStore,
+                preloadedPresets: preloadedPresets,
+                preloadedRecipes: preloadedRecipes
+            )
             state.finish = .spaceBlack
             state.anchor = .bottomRight
             configure(state)
@@ -80,52 +187,17 @@ public enum UISnapshotHarness {
             .frame(width: stageW, height: stageH)
             .environment(\.colorScheme, .dark)
 
-            let hosting = NSHostingView(rootView: wrapped)
-            hosting.frame = NSRect(x: 0, y: 0, width: stageW, height: stageH)
-            hosting.appearance = NSAppearance(named: .darkAqua)
-
-            // Host inside an offscreen borderless NSWindow so AppKit ScrollView, Menu, shadows,
-            // and Retina backing scale render 100% identically to the live macOS app!
-            let window = NSWindow(
-                contentRect: NSRect(x: -10000, y: -10000, width: stageW, height: stageH),
-                styleMask: [.borderless],
-                backing: .buffered,
-                defer: false
+            // Editor views embed NSViewRepresentable controls that need a brief run-loop tick to attach & size.
+            let settle: TimeInterval = (state.phase == .editor || state.phase == .recipeEditor) ? 0.025 : 0.0
+            renderView(
+                wrapped,
+                stageW: stageW,
+                stageH: stageH,
+                settleSeconds: settle,
+                filename: filename,
+                title: title,
+                subtitle: subtitle
             )
-            window.isOpaque = true
-            window.appearance = NSAppearance(named: .darkAqua)
-            window.contentView = hosting
-            window.orderBack(nil)
-
-            // Flush SwiftUI layout + display pass cleanly
-            hosting.layoutSubtreeIfNeeded()
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
-            hosting.layoutSubtreeIfNeeded()
-
-            let scale: CGFloat = 2.0
-            let pxW = Int(stageW * scale)
-            let pxH = Int(stageH * scale)
-            if let rep = NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pxW,
-                pixelsHigh: pxH,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ) {
-                rep.size = NSSize(width: stageW, height: stageH)
-                hosting.cacheDisplay(in: hosting.bounds, to: rep)
-                if let png = rep.representation(using: .png, properties: [:]) {
-                    let outURL = outputDirectory.appendingPathComponent(filename)
-                    try? png.write(to: outURL)
-                    results.append(SnapshotSpec(filename: filename, title: title, subtitle: subtitle))
-                }
-            }
-            window.orderOut(nil)
         }
 
         // 1. Standby Micro-Pill (quiet resting state)
@@ -520,39 +592,19 @@ public enum UISnapshotHarness {
             .frame(width: stageW, height: stageH)
             .environment(\.colorScheme, .dark)
 
-            let hosting = NSHostingView(rootView: preview)
-            hosting.frame = NSRect(x: 0, y: 0, width: stageW, height: stageH)
-            hosting.appearance = NSAppearance(named: .darkAqua)
-            let win = NSWindow(
-                contentRect: NSRect(x: -10000, y: -10000, width: stageW, height: stageH),
-                styleMask: [.borderless], backing: .buffered, defer: false
+            let fname = String(format: "%02d_subject_%@.png", num, subject.rawValue)
+            renderView(
+                preview,
+                stageW: stageW,
+                stageH: stageH,
+                settleSeconds: 0.0,
+                filename: fname,
+                title: "Element: \(subject.label)",
+                subtitle: recipe.name
             )
-            win.isOpaque = true
-            win.appearance = NSAppearance(named: .darkAqua)
-            win.contentView = hosting
-            win.orderBack(nil)
-            hosting.layoutSubtreeIfNeeded()
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
-            hosting.layoutSubtreeIfNeeded()
-
-            if let rep = NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: Int(stageW * 2),
-                pixelsHigh: Int(stageH * 2),
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-            ) {
-                rep.size = NSSize(width: stageW, height: stageH)
-                hosting.cacheDisplay(in: hosting.bounds, to: rep)
-                if let png = rep.representation(using: .png, properties: [:]) {
-                    let fname = String(format: "%02d_subject_%@.png", num, subject.rawValue)
-                    try? png.write(to: outputDirectory.appendingPathComponent(fname))
-                    results.append(SnapshotSpec(filename: fname, title: "Element: \(subject.label)", subtitle: recipe.name))
-                }
-            }
-            win.orderOut(nil)
         }
 
+        encodeGroup.wait()
         return results
     }
 }

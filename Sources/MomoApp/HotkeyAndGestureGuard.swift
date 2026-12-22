@@ -61,13 +61,25 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         case escapePressed
     }
 
-    public var onEvent: (@Sendable (TriggerEvent) -> Void)?
-
     private let lock = NSLock()
+    private var _onEvent: (@Sendable (TriggerEvent) -> Void)?
+    public var onEvent: (@Sendable (TriggerEvent) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onEvent
+        }
+        set {
+            lock.lock()
+            _onEvent = newValue
+            lock.unlock()
+        }
+    }
 
     // Dedicated background thread & CFRunLoop for CGEventTaps (never blocked by main-thread UI/display stalls)
     private var tapThread: Thread?
     private var tapRunLoop: CFRunLoop?
+    private var tapThreadShouldStop = false
 
     // Tap 1: Keyboard-only tap (flagsChanged, keyDown, keyUp) — 0% idle CPU even with 8kHz gaming mice
     private var keyEventTap: CFMachPort?
@@ -79,16 +91,18 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
 
     // Carbon system hotkey for Control + ~ (works even without Accessibility & across monitor/dock hotplugs)
     private var carbonHotKeyRef: EventHotKeyRef?
+    private var carbonEscapeHotKeyRef: EventHotKeyRef?
     private var carbonEventHandler: EventHandlerRef?
     private var carbonHotKeyActive = false
+    private var carbonEscapeHotKeyActive = false
     private let carbonSignature: OSType = 0x4D4F4D4F // 'MOMO'
     private let carbonHotKeyIDValue: UInt32 = 1
+    private let carbonEscapeHotKeyIDValue: UInt32 = 2
 
     private var suppressSystemGestures = false
     private var cursorLocked = false
     private var cursorHidden = false
     private var lockedCursorLocation: CGPoint? = nil
-    private var hudWindowFrame: CGRect = .zero
 
     private var hotkey: HotkeyChoice = HotkeyChoice.loadSaved()
     private var isTriggerDown = false
@@ -132,46 +146,78 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     }
 
     public func setSuppressingSystemGestures(_ enabled: Bool) {
-        var shouldLockNow = false
-        var shouldUnlockNow = false
-        var restorePos: CGPoint? = nil
-
-        lock.lock()
-        suppressSystemGestures = enabled
-        if enabled && !cursorLocked {
-            cursorLocked = true
-            cursorHidden = true
-            lockedCursorLocation = CGEvent(source: nil)?.location
-            shouldLockNow = true
-        } else if !enabled && cursorLocked {
-            cursorLocked = false
-            cursorHidden = false
-            restorePos = lockedCursorLocation
-            lockedCursorLocation = nil
-            shouldUnlockNow = true
-        }
-        lock.unlock()
-
         if enabled {
-            installGestureSuppressionTapIfNeeded()
-        } else {
-            teardownGestureSuppressionTap()
-        }
+            lock.lock()
+            suppressSystemGestures = true
+            let hasLiveKeyTap = keyEventTap.map { CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) } ?? false
+            lock.unlock()
 
-        if shouldLockNow {
-            CGAssociateMouseAndMouseCursorPosition(boolean_t(0))
-            CGDisplayHideCursor(CGMainDisplayID())
-            DispatchQueue.main.async {
-                NSCursor.hide()
+            let escapeReachable: Bool
+            if hasLiveKeyTap {
+                escapeReachable = true
+            } else {
+                // Without an active keyboard CGEventTap, register a temporary Carbon Escape hotkey
+                // so Escape can always break out; if that fails, do not engage pointer lock.
+                escapeReachable = runOnMainSyncResult {
+                    self.registerCarbonEscapeHotKeyFallback()
+                }
             }
-        } else if shouldUnlockNow {
-            if let pos = restorePos {
-                CGWarpMouseCursorPosition(pos)
+
+            var shouldLockNow = false
+            lock.lock()
+            if suppressSystemGestures && escapeReachable && !cursorLocked {
+                cursorLocked = true
+                cursorHidden = true
+                lockedCursorLocation = CGEvent(source: nil)?.location
+                shouldLockNow = true
             }
-            CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
-            CGDisplayShowCursor(CGMainDisplayID())
-            DispatchQueue.main.async {
-                NSCursor.unhide()
+            lock.unlock()
+
+            if hasLiveKeyTap {
+                installGestureSuppressionTapIfNeeded()
+            }
+
+            if shouldLockNow {
+                CGAssociateMouseAndMouseCursorPosition(boolean_t(0))
+                CGDisplayHideCursor(CGMainDisplayID())
+                DispatchQueue.main.async {
+                    NSCursor.hide()
+                }
+            }
+        } else {
+            var shouldUnlockNow = false
+            var restorePos: CGPoint? = nil
+            var wasHidden = false
+
+            lock.lock()
+            suppressSystemGestures = false
+            isLocked = false
+            if cursorLocked {
+                cursorLocked = false
+                restorePos = lockedCursorLocation
+                lockedCursorLocation = nil
+                shouldUnlockNow = true
+            }
+            if cursorHidden {
+                cursorHidden = false
+                wasHidden = true
+            }
+            lock.unlock()
+
+            unregisterCarbonEscapeHotKeyAsyncSafe()
+            teardownGestureSuppressionTap()
+
+            if shouldUnlockNow {
+                if let pos = restorePos {
+                    CGWarpMouseCursorPosition(pos)
+                }
+                CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+            }
+            if wasHidden {
+                CGDisplayShowCursor(CGMainDisplayID())
+                DispatchQueue.main.async {
+                    NSCursor.unhide()
+                }
             }
         }
     }
@@ -186,6 +232,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         lockedCursorLocation = nil
         lock.unlock()
 
+        unregisterCarbonEscapeHotKeyAsyncSafe()
         teardownGestureSuppressionTap()
 
         if wasLocked {
@@ -205,12 +252,6 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     public func setLocked(_ locked: Bool) {
         lock.lock()
         isLocked = locked
-        lock.unlock()
-    }
-
-    public func updateHUDWindowFrame(_ frame: CGRect) {
-        lock.lock()
-        hudWindowFrame = frame
         lock.unlock()
     }
 
@@ -257,6 +298,11 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         } else {
             teardownKeyEventTap()
             teardownGestureSuppressionTap()
+            lock.lock()
+            suppressSystemGestures = false
+            isLocked = false
+            lock.unlock()
+            releasePointerLockImmediately()
             tapOK = false
         }
 
@@ -268,14 +314,17 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     }
 
     /// Called after monitor connect/disconnect or system/display wake.
-    /// Clears any stuck chord state (e.g. dropped keyUp across USB dock hotplug)
-    /// and freshly re-registers Carbon + keyboard CGEventTap.
+    /// Clears any stuck chord state (e.g. dropped keyUp across USB dock hotplug),
+    /// releases pointer lock, and freshly re-registers Carbon + keyboard CGEventTap.
     public func recoverAfterSystemChange(reason: String) {
         lock.lock()
         let started = isStarted
-        let wasSuppressing = suppressSystemGestures
+        suppressSystemGestures = false
+        isLocked = false
         resetTriggerStateLocked()
         lock.unlock()
+
+        releasePointerLockImmediately()
         guard started else { return }
 
         runOnMainSyncIfNeeded {
@@ -285,9 +334,6 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
 
         let trusted = AXIsProcessTrusted()
         let tapOK = trusted ? ensureKeyEventTapHealthy(forceRecreate: true) : false
-        if trusted && wasSuppressing {
-            installGestureSuppressionTapIfNeeded()
-        }
 
         lock.lock()
         let carbonOK = carbonHotKeyActive
@@ -299,6 +345,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     public func stop() {
         lock.lock()
         isStarted = false
+        isLocked = false
         resetTriggerStateLocked()
         suppressSystemGestures = false
         lock.unlock()
@@ -306,6 +353,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         releasePointerLockImmediately()
 
         runOnMainSyncIfNeeded {
+            self.unregisterCarbonEscapeHotKey()
             self.unregisterCarbonHotKey()
             self.removeCarbonEventHandler()
         }
@@ -413,6 +461,65 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         lock.unlock()
     }
 
+    @discardableResult
+    private func registerCarbonEscapeHotKeyFallback() -> Bool {
+        installCarbonEventHandlerIfNeeded()
+        guard carbonEventHandler != nil else {
+            lock.lock()
+            carbonEscapeHotKeyActive = false
+            lock.unlock()
+            return false
+        }
+        if carbonEscapeHotKeyRef != nil {
+            lock.lock()
+            carbonEscapeHotKeyActive = true
+            lock.unlock()
+            return true
+        }
+        let hotKeyID = EventHotKeyID(signature: carbonSignature, id: carbonEscapeHotKeyIDValue)
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            UInt32(kVK_Escape),
+            0,
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &ref
+        )
+        lock.lock()
+        if status == noErr, let ref {
+            carbonEscapeHotKeyRef = ref
+            carbonEscapeHotKeyActive = true
+            lock.unlock()
+            return true
+        } else {
+            carbonEscapeHotKeyRef = nil
+            carbonEscapeHotKeyActive = false
+            lock.unlock()
+            return false
+        }
+    }
+
+    private func unregisterCarbonEscapeHotKey() {
+        if let ref = carbonEscapeHotKeyRef {
+            UnregisterEventHotKey(ref)
+            carbonEscapeHotKeyRef = nil
+        }
+        lock.lock()
+        carbonEscapeHotKeyActive = false
+        lock.unlock()
+    }
+
+    private func unregisterCarbonEscapeHotKeyAsyncSafe() {
+        if Thread.isMainThread {
+            unregisterCarbonEscapeHotKey()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.unregisterCarbonEscapeHotKey()
+            }
+        }
+    }
+
     private func handleCarbonHotKeyEvent(_ eventRef: EventRef) -> OSStatus {
         var hotKeyID = EventHotKeyID()
         let err = GetEventParameter(
@@ -424,9 +531,30 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             nil,
             &hotKeyID
         )
-        guard err == noErr,
-              hotKeyID.signature == carbonSignature,
-              hotKeyID.id == carbonHotKeyIDValue else {
+        guard err == noErr, hotKeyID.signature == carbonSignature else {
+            return OSStatus(eventNotHandledErr)
+        }
+
+        let kind = GetEventKind(eventRef)
+
+        if hotKeyID.id == carbonEscapeHotKeyIDValue {
+            if kind == UInt32(kEventHotKeyPressed) {
+                lock.lock()
+                let wasActive = suppressSystemGestures || isLocked || pushToTalkActivated || cursorLocked
+                suppressSystemGestures = false
+                isLocked = false
+                resetTriggerStateLocked()
+                let cb = _onEvent
+                lock.unlock()
+                releasePointerLockImmediately()
+                if wasActive {
+                    cb?(.escapePressed)
+                }
+            }
+            return noErr
+        }
+
+        guard hotKeyID.id == carbonHotKeyIDValue else {
             return OSStatus(eventNotHandledErr)
         }
 
@@ -435,7 +563,6 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         lock.unlock()
         guard isControlTilde else { return OSStatus(eventNotHandledErr) }
 
-        let kind = GetEventKind(eventRef)
         if kind == UInt32(kEventHotKeyPressed) {
             handleChordDown()
             return noErr
@@ -454,6 +581,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             lock.unlock()
             return existing
         }
+        tapThreadShouldStop = false
         lock.unlock()
 
         let ready = DispatchSemaphore(value: 0)
@@ -462,7 +590,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         }
         let box = RunLoopBox()
 
-        let thread = Thread {
+        let thread = Thread { [weak self] in
             let rl = CFRunLoopGetCurrent()
             box.runLoop = rl
             // Keep the run loop alive even while zero taps are attached
@@ -471,7 +599,17 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             let keepAliveSource = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context)
             CFRunLoopAddSource(rl, keepAliveSource, .commonModes)
             ready.signal()
-            CFRunLoopRun()
+            let shouldRun: Bool
+            if let self {
+                self.lock.lock()
+                shouldRun = !self.tapThreadShouldStop
+                self.lock.unlock()
+            } else {
+                shouldRun = false
+            }
+            if shouldRun {
+                CFRunLoopRun()
+            }
             if let keepAliveSource {
                 CFRunLoopRemoveSource(rl, keepAliveSource, .commonModes)
             }
@@ -482,6 +620,13 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         ready.wait()
 
         lock.lock()
+        if tapThreadShouldStop {
+            lock.unlock()
+            if let rl = box.runLoop {
+                CFRunLoopStop(rl)
+            }
+            return nil
+        }
         tapThread = thread
         tapRunLoop = box.runLoop
         let result = tapRunLoop
@@ -511,6 +656,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
 
     private func stopTapThread() {
         lock.lock()
+        tapThreadShouldStop = true
         let rl = tapRunLoop
         tapRunLoop = nil
         tapThread = nil
@@ -576,6 +722,11 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             return false
         }
 
+        lock.lock()
+        keyEventTap = tap
+        keyRunLoopSource = source
+        lock.unlock()
+
         nonisolated(unsafe) let unsafeSource = source
         nonisolated(unsafe) let unsafeTap = tap
         performOnTapRunLoop {
@@ -584,11 +735,6 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             }
             CGEvent.tapEnable(tap: unsafeTap, enable: true)
         }
-
-        lock.lock()
-        keyEventTap = tap
-        keyRunLoopSource = source
-        lock.unlock()
 
         return CGEvent.tapIsEnabled(tap: tap)
     }
@@ -669,6 +815,11 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             return
         }
 
+        lock.lock()
+        gestureEventTap = tap
+        gestureRunLoopSource = source
+        lock.unlock()
+
         nonisolated(unsafe) let unsafeSource = source
         nonisolated(unsafe) let unsafeTap = tap
         performOnTapRunLoop {
@@ -677,11 +828,6 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             }
             CGEvent.tapEnable(tap: unsafeTap, enable: true)
         }
-
-        lock.lock()
-        gestureEventTap = tap
-        gestureRunLoopSource = source
-        lock.unlock()
     }
 
     private func teardownGestureSuppressionTap() {
@@ -736,7 +882,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 suppressSystemGestures = false
                 isLocked = false
                 resetTriggerStateLocked()
-                let cb = onEvent
+                let cb = _onEvent
                 lock.unlock()
                 releasePointerLockImmediately()
                 if wasActive {
@@ -750,7 +896,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 lock.lock()
                 let holding = isTriggerDown
                 let locked = isLocked
-                let cb = onEvent
+                let cb = _onEvent
                 if holding && !locked {
                     isLocked = true
                     pushToTalkActivated = true
@@ -920,7 +1066,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 if shouldFire {
                     self.pushToTalkActivated = true
                 }
-                let cb = self.onEvent
+                let cb = self._onEvent
                 self.lock.unlock()
                 if shouldFire {
                     cb?(.pushToTalkDown)
@@ -930,7 +1076,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             pendingHoldWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + holdThresholdSeconds, execute: work)
         }
-        let cb = onEvent
+        let cb = _onEvent
         lock.unlock()
 
         if let ev { cb?(ev) }
@@ -954,7 +1100,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 ev = .openMenu
             }
         }
-        let cb = onEvent
+        let cb = _onEvent
         lock.unlock()
 
         if let ev { cb?(ev) }
@@ -973,17 +1119,16 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         }
 
         if isDown && !isTriggerDown {
-            isTriggerDown = true
-            triggerDownTimestamp = now
-            usedOtherKeyWhileHolding = false
-            pushToTalkActivated = false
-
             if isLocked {
                 isLocked = false
-                pendingHoldWork?.cancel()
-                pendingHoldWork = nil
+                resetTriggerStateLocked()
                 immediateEvent = .lockReleased
             } else {
+                isTriggerDown = true
+                triggerDownTimestamp = now
+                usedOtherKeyWhileHolding = false
+                pushToTalkActivated = false
+
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.lock.lock()
@@ -991,7 +1136,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                     if shouldFire {
                         self.pushToTalkActivated = true
                     }
-                    let cb = self.onEvent
+                    let cb = self._onEvent
                     self.lock.unlock()
                     if shouldFire {
                         cb?(.pushToTalkDown)
@@ -1017,7 +1162,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 }
             }
         }
-        let cb = onEvent
+        let cb = _onEvent
         lock.unlock()
 
         if let ev = immediateEvent { cb?(ev) }
@@ -1033,6 +1178,14 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         }
     }
 
+    private func runOnMainSyncResult<T: Sendable>(_ block: @escaping @Sendable () -> T) -> T {
+        if Thread.isMainThread {
+            return block()
+        } else {
+            return DispatchQueue.main.sync(execute: block)
+        }
+    }
+
     private func logStatus(_ message: String) {
         let line = "[Momo Hotkey] \(message)\n"
         if let data = line.data(using: .utf8) {
@@ -1041,7 +1194,64 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     }
 
     deinit {
-        releasePointerLockImmediately()
-        stop()
+        pendingHoldWork?.cancel()
+        pendingHoldWork = nil
+
+        let wasLocked = cursorLocked
+        let wasHidden = cursorHidden
+        let restorePos = lockedCursorLocation
+        cursorLocked = false
+        cursorHidden = false
+        lockedCursorLocation = nil
+        suppressSystemGestures = false
+        tapThreadShouldStop = true
+
+        if wasLocked {
+            if let pos = restorePos {
+                CGWarpMouseCursorPosition(pos)
+            }
+            CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+        }
+        if wasHidden {
+            CGDisplayShowCursor(CGMainDisplayID())
+            DispatchQueue.main.async {
+                NSCursor.unhide()
+            }
+        }
+
+        if let tap = gestureEventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            gestureEventTap = nil
+        }
+        if let tap = keyEventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            keyEventTap = nil
+        }
+        if let rl = tapRunLoop {
+            CFRunLoopStop(rl)
+            tapRunLoop = nil
+        }
+
+        nonisolated(unsafe) let mainRef = carbonHotKeyRef
+        nonisolated(unsafe) let escRef = carbonEscapeHotKeyRef
+        nonisolated(unsafe) let handlerRef = carbonEventHandler
+        carbonHotKeyRef = nil
+        carbonEscapeHotKeyRef = nil
+        carbonEventHandler = nil
+
+        if mainRef != nil || escRef != nil || handlerRef != nil {
+            let cleanupCarbon: @Sendable () -> Void = {
+                if let escRef { UnregisterEventHotKey(escRef) }
+                if let mainRef { UnregisterEventHotKey(mainRef) }
+                if let handlerRef { RemoveEventHandler(handlerRef) }
+            }
+            if Thread.isMainThread {
+                cleanupCarbon()
+            } else {
+                DispatchQueue.main.async(execute: cleanupCarbon)
+            }
+        }
     }
 }

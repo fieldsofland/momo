@@ -21,10 +21,17 @@ public enum HUDPhase: Equatable {
 
 public enum MotionCurves {
     /// Named easing curves (no springs in UI chrome)
-    public static let morphSpring = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.30)
-    public static let hoverSpring = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.18)
-    public static let contentReveal = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.18)
+    public static func dease(duration: Double) -> Animation {
+        Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)
+    }
+    public static let morphSpring = dease(duration: 0.30)
+    public static let hoverSpring = dease(duration: 0.18)
+    public static let contentReveal = dease(duration: 0.18)
     public static let contentExit = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.10)
+    public static let keycapPress = dease(duration: 0.065)
+    public static let keycapRelease = dease(duration: 0.14)
+    public static let keycapHover = dease(duration: 0.10)
+    public static let tactilePress = dease(duration: 0.12)
 }
 
 public struct RecordedTake: Identifiable {
@@ -121,6 +128,8 @@ public final class MomoState: ObservableObject {
     private var feedbackTask: Task<Void, Never>?
 
     public let isOneShotCapture: Bool
+    public let initialContext: StageContext?
+    public let timeScale: Double
     public var onCommit: ((MotionAnalysis) -> Void)?
     var onDeliverOutput: ((MotionAnalysis, OutputDeliveryMode) -> OutputDeliveryMode?)?
     var onDeliverRecipe: ((MotionRecipe, OutputDeliveryMode) -> OutputDeliveryMode?)?
@@ -157,17 +166,21 @@ public final class MomoState: ObservableObject {
 
     public init(
         oneShot: Bool,
-        initialContext: StageContext = .card,
+        initialContext: StageContext? = nil,
+        timeScale: Double = 1.0,
         startInStandby: Bool = false,
         presetStore: PresetStore = PresetStore(),
-        recipeStore: RecipeStore = RecipeStore()
+        recipeStore: RecipeStore = RecipeStore(),
+        preloadedPresets: [MotionPreset]? = nil,
+        preloadedRecipes: [MotionRecipe]? = nil
     ) {
         self.isOneShotCapture = oneShot
+        self.initialContext = initialContext
+        self.timeScale = (timeScale.isFinite && timeScale > 0) ? timeScale : 1.0
         self.presetStore = presetStore
         self.recipeStore = recipeStore
-        self.presets = presetStore.allPresets()
-        self.recipes = recipeStore.allRecipes()
-        _ = initialContext
+        self.presets = preloadedPresets ?? presetStore.allPresets()
+        self.recipes = preloadedRecipes ?? recipeStore.allRecipes()
         self.phase = startInStandby ? .standby : .armed
 
         capture.onFrame = { [weak self] frame in
@@ -218,7 +231,16 @@ public final class MomoState: ObservableObject {
     }
 
     public func refreshAccessibilityStatus() {
-        isAccessibilityGranted = HotkeyAndGestureGuard.isAccessibilityGranted
+        let trusted = HotkeyAndGestureGuard.isAccessibilityGranted
+        if isAccessibilityGranted != trusted {
+            isAccessibilityGranted = trusted
+        }
+    }
+
+    public func restartHardwareCaptureIfActive() {
+        guard (phase == .armed && countdownStep == 0) || phase == .recording else { return }
+        capture.stop()
+        isHardwareTrackpadActive = capture.start()
     }
 
     public func selectFinish(_ newFinish: MacBookFinish) {
@@ -249,7 +271,7 @@ public final class MomoState: ObservableObject {
         // If the user already drew while holding the key, finalize into Review immediately on release;
         // otherwise stay calmly armed so both hands are free for multi-finger trackpad gestures.
         if phase == .recording && hadAnyTouchesInTake {
-            finalizeCurrentTake(autoPasteImmediately: false)
+            finalizeCurrentTake()
         }
     }
 
@@ -273,6 +295,7 @@ public final class MomoState: ObservableObject {
         finishTimer = nil
         isHandsFreeLocked = false
         isPushToTalkHeld = false
+        clearMenuHoverState()
         reloadPresets()
         reloadRecipes()
         phase = .menu
@@ -322,7 +345,7 @@ public final class MomoState: ObservableObject {
     public func finishInteractiveMenuSwipe(to page: MenuPage, duration: Double = 0.24) {
         isSwipingMenuPage = false
         let target = page == .motions ? 1.0 : 0.0
-        withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)) {
+        withAnimation(MotionCurves.dease(duration: duration)) {
             menuPage = page
             menuPageProgress = target
         }
@@ -367,7 +390,7 @@ public final class MomoState: ObservableObject {
             armForNewTake(requireCleanRelease: true)
         } else {
             if phase == .recording && hadAnyTouchesInTake {
-                finalizeCurrentTake(autoPasteImmediately: !isOneShotCapture)
+                finalizeCurrentTake()
             } else {
                 phase = isOneShotCapture ? .armed : .standby
                 syncHardwareAndTimersForPhase()
@@ -527,7 +550,7 @@ public final class MomoState: ObservableObject {
         finishTimer?.invalidate()
         finishTimer = nil
 
-        let analysis = preset.toAnalysis(context: .card)
+        let analysis = preset.toAnalysis(context: initialContext ?? .card)
         lastTake = RecordedTake(id: preset.id, index: (lastTake?.index ?? 0) + 1, frames: [], analysis: analysis, isPreset: true)
         activePresetId = preset.id
 
@@ -561,15 +584,11 @@ public final class MomoState: ObservableObject {
         savedCurrentTake = true
         statusLine = "Saved \(name)"
         if phase == .confirmed && !isOneShotCapture {
+            autoCollapseTask?.cancel()
+            autoCollapseTask = nil
             clearCopyFeedback()
             copyFeedbackLabel = "Saved"
-            runCopyFeedback(remaining: 0.65)
-            autoCollapseTask?.cancel()
-            autoCollapseTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 650_000_000)
-                guard !Task.isCancelled, let self, self.phase == .confirmed else { return }
-                self.enterStandby()
-            }
+            runCopyFeedback(remaining: 0.65, collapseFromConfirmed: true)
         }
     }
 
@@ -599,6 +618,7 @@ public final class MomoState: ObservableObject {
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
+        panel.level = .statusBar
 
         NSApp.activate(ignoringOtherApps: true)
         let response = panel.runModal()
@@ -787,17 +807,20 @@ public final class MomoState: ObservableObject {
 
     private func scheduleAutoFinalize(after seconds: TimeInterval) {
         finishTimer?.invalidate()
-        finishTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        finishTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated {
                 if self.phase == .recording && self.hadAnyTouchesInTake {
-                    self.finalizeCurrentTake(autoPasteImmediately: !self.isOneShotCapture)
+                    self.finalizeCurrentTake()
                 }
             }
         }
     }
 
-    public func finalizeCurrentTake(autoPasteImmediately: Bool) {
+    public func finalizeCurrentTake() {
         finishTimer?.invalidate()
         finishTimer = nil
 
@@ -817,7 +840,7 @@ public final class MomoState: ObservableObject {
 
         let isIntentional = (frames.count >= 6 && spanMs >= 45 && maxTravel >= 0.028) || (tracks.count >= 2 && frames.count >= 5)
         guard isIntentional,
-              let analysis = MotionAnalyzer.analyze(frames: frames, preferredContext: nil, timeScale: 1.0) else {
+              let analysis = MotionAnalyzer.analyze(frames: frames, preferredContext: initialContext, timeScale: timeScale) else {
             currentTakeFrames.removeAll(keepingCapacity: true)
             liveTrails = [:]
             activeTouches = []
@@ -835,8 +858,9 @@ public final class MomoState: ObservableObject {
         activePresetId = nil
         isHandsFreeLocked = false
 
-        let store = TakeStore()
-        _ = try? store.save(analysis)
+        Task.detached(priority: .utility) {
+            _ = try? TakeStore().save(analysis)
+        }
 
         phase = .confirmed
         resetReplayClock()
@@ -917,7 +941,7 @@ public final class MomoState: ObservableObject {
         runCopyFeedback(remaining: 0.56)
     }
 
-    private func runCopyFeedback(remaining: TimeInterval) {
+    private func runCopyFeedback(remaining: TimeInterval, collapseFromConfirmed: Bool = false) {
         feedbackTask?.cancel()
         let start = ProcessInfo.processInfo.systemUptime
         let initial = copyFeedbackProgress
@@ -927,7 +951,9 @@ public final class MomoState: ObservableObject {
                 let progress = min(1, initial + elapsed / MotionCurves.clipboardDuration)
                 if self.copyFeedbackProgress != progress { self.copyFeedbackProgress = progress }
                 if elapsed >= remaining {
-                    if self.phase == .menu && (self.copiedPresetId != nil || self.copiedRecipeId != nil) {
+                    if collapseFromConfirmed && self.phase == .confirmed {
+                        self.enterStandby()
+                    } else if self.phase == .menu && (self.copiedPresetId != nil || self.copiedRecipeId != nil) {
                         self.enterStandby()
                     } else {
                         self.clearCopyFeedback()
@@ -952,18 +978,17 @@ public final class MomoState: ObservableObject {
 
     // MARK: - Helpers & Low-CPU Gating
 
-    private func scheduleCollapse(after seconds: TimeInterval) {
-        autoCollapseTask?.cancel()
-        autoCollapseTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            if !Task.isCancelled && self.phase == .confirmed {
-                self.enterStandby()
-            }
-        }
+    private func clearMenuHoverState() {
+        recipeHoverIntentTask?.cancel()
+        recipeHoverIntentTask = nil
+        if hoveredPresetId != nil { hoveredPresetId = nil }
+        if hoveredRecipeId != nil { hoveredRecipeId = nil }
+        if isPreviewingRecipe { isPreviewingRecipe = false }
     }
 
     private func syncHardwareAndTimersForPhase() {
         if phase != .editor { editor.stopPreview() }
+        if phase != .menu { clearMenuHoverState() }
         switch phase {
         case .standby, .menu, .editor, .recipeEditor, .settings:
             capture.stop()
@@ -999,11 +1024,17 @@ public final class MomoState: ObservableObject {
     private func startReplayClock() {
         guard replayTimer == nil else { return }
         replayEpoch = ProcessInfo.processInfo.systemUptime
-        replayTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.tickReplayClock()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated {
+                self.tickReplayClock()
             }
         }
+        timer.tolerance = 0.002
+        replayTimer = timer
     }
 
     private func stopReplayClock() {
@@ -1024,17 +1055,26 @@ public final class MomoState: ObservableObject {
 
         // Phase 1 (0.04 -> 0.40s): Pure luminous light sweep straightening raw stroke into fitted curve along arc length
         let rawMorph = min(1.0, max(0.0, (elapsed - 0.04) / 0.36))
-        refineMorphProgress = CurveMath.evalCubicBezier(x: rawMorph, x1: 0.28, y1: 0.08, x2: 0.24, y2: 1.0)
+        let nextMorph = CurveMath.evalCubicBezier(x: rawMorph, x1: 0.28, y1: 0.08, x2: 0.24, y2: 1.0)
+        if nextMorph != refineMorphProgress {
+            refineMorphProgress = nextMorph
+        }
 
         // Phase 2 (0.34 -> 0.64s): Contextual visual specimen fades in cleanly as guide recedes
         let rawReveal = min(1.0, max(0.0, (elapsed - 0.34) / 0.30))
-        specimenRevealProgress = CurveMath.evalCubicBezier(x: rawReveal, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
+        let nextReveal = CurveMath.evalCubicBezier(x: rawReveal, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
+        if nextReveal != specimenRevealProgress {
+            specimenRevealProgress = nextReveal
+        }
 
         // Phase 3 (continuous smooth specimen loop)
         let loopElapsed = max(0.0, elapsed - 0.36)
         let durSec = max(0.22, analysis.timing.scaledDurationMs / 1000.0)
         let cycleSec = durSec + 0.55
         let phaseInCycle = loopElapsed.truncatingRemainder(dividingBy: cycleSec)
-        replayProgress = min(1.0, phaseInCycle / durSec)
+        let nextReplay = min(1.0, phaseInCycle / durSec)
+        if nextReplay != replayProgress {
+            replayProgress = nextReplay
+        }
     }
 }

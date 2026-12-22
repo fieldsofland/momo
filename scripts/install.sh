@@ -9,7 +9,8 @@ CLI_DIR="${HOME}/.local/bin"
 CLI_DEST="${CLI_DIR}/momo"
 LAUNCH_AGENTS_DIR="${HOME}/Library/LaunchAgents"
 LAUNCH_AGENT_PLIST="${LAUNCH_AGENTS_DIR}/${BUNDLE_ID}.plist"
-LOG_PATH="/tmp/momo-live.log"
+LOG_DIR="${HOME}/Library/Logs"
+LOG_PATH="${LOG_DIR}/Momo.log"
 APP_VERSION="0.2.0"
 
 SKIP_BUILD=0
@@ -37,6 +38,11 @@ EOF
       ;;
   esac
 done
+
+if [[ ! -w "/Applications" ]] || { [[ -e "$APP_DEST" ]] && [[ ! -w "$APP_DEST" ]]; }; then
+  echo "Error: cannot write to ${APP_DEST}. Check permissions on /Applications." >&2
+  exit 1
+fi
 
 cd "$REPO_ROOT"
 
@@ -131,11 +137,11 @@ UID_NUM="$(id -u)"
 echo "Stopping any running Momo HUD instances..."
 launchctl bootout "gui/${UID_NUM}/${BUNDLE_ID}" >/dev/null 2>&1 || true
 
-# Stop any stray HUD instances (skip `momo mcp` stdio servers)
+# Stop only HUD instances (skip CLI subcommands and MCP servers)
 while IFS= read -r pid; do
   [[ -z "$pid" ]] && continue
   cmd="$(ps -p "$pid" -o args= 2>/dev/null || true)"
-  if [[ "$cmd" == *" mcp"* ]]; then
+  if [[ "$cmd" =~ [[:space:]](mcp|harness|list|show|import|snapshot-ui|collect)([[:space:]]|$) ]]; then
     continue
   fi
   kill "$pid" >/dev/null 2>&1 || true
@@ -144,8 +150,24 @@ done < <(pgrep -f '(/Applications/Momo\.app/Contents/MacOS/momo|\.build/(release
 sleep 0.3
 
 echo "Installing to ${APP_DEST}..."
-rm -rf "$APP_DEST"
-mv "$STAGING_APP" "$APP_DEST"
+BACKUP_APP=""
+if [[ -e "$APP_DEST" ]]; then
+  BACKUP_APP="/Applications/.${APP_NAME}.app.backup.$$"
+  mv "$APP_DEST" "$BACKUP_APP"
+fi
+
+if ! mv "$STAGING_APP" "$APP_DEST"; then
+  if [[ -n "$BACKUP_APP" && -e "$BACKUP_APP" ]]; then
+    mv "$BACKUP_APP" "$APP_DEST" >/dev/null 2>&1 || true
+  fi
+  echo "Error: failed to move staged app into ${APP_DEST}; restored previous installation." >&2
+  exit 1
+fi
+
+if [[ -n "$BACKUP_APP" && -e "$BACKUP_APP" ]]; then
+  rm -rf "$BACKUP_APP"
+fi
+
 xattr -dr com.apple.quarantine "$APP_DEST" >/dev/null 2>&1 || true
 
 # Refresh LaunchServices registration so Spotlight / Finder see the icon and bundle immediately
@@ -153,6 +175,8 @@ xattr -dr com.apple.quarantine "$APP_DEST" >/dev/null 2>&1 || true
 
 mkdir -p "$CLI_DIR"
 ln -sf "${APP_DEST}/Contents/MacOS/momo" "$CLI_DEST"
+
+mkdir -p "$LOG_DIR"
 
 if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
   mkdir -p "$LAUNCH_AGENTS_DIR"
@@ -181,13 +205,28 @@ if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
 </dict>
 </plist>
 EOF
+else
+  if [[ -f "$LAUNCH_AGENT_PLIST" ]]; then
+    rm -f "$LAUNCH_AGENT_PLIST"
+  fi
 fi
 
 if [[ "$NO_LAUNCH" -eq 0 ]]; then
   : > "$LOG_PATH"
   if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
     echo "Starting Momo via LaunchAgent..."
-    launchctl bootstrap "gui/${UID_NUM}" "$LAUNCH_AGENT_PLIST"
+    launchctl enable "gui/${UID_NUM}/${BUNDLE_ID}" >/dev/null 2>&1 || true
+    BOOTSTRAPPED=0
+    for _ in 1 2 3 4 5; do
+      if launchctl bootstrap "gui/${UID_NUM}" "$LAUNCH_AGENT_PLIST" >/dev/null 2>&1; then
+        BOOTSTRAPPED=1
+        break
+      fi
+      sleep 0.3
+    done
+    if [[ "$BOOTSTRAPPED" -eq 0 ]]; then
+      launchctl bootstrap "gui/${UID_NUM}" "$LAUNCH_AGENT_PLIST"
+    fi
   else
     echo "Launching ${APP_DEST}..."
     open -a "$APP_DEST"
@@ -200,5 +239,6 @@ echo "  App:          ${APP_DEST}"
 echo "  CLI:          ${CLI_DEST} -> ${APP_DEST}/Contents/MacOS/momo"
 if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
   echo "  LaunchAgent:  ${LAUNCH_AGENT_PLIST}"
+  echo "  Log:          ${LOG_PATH}"
 fi
 echo "  Signed by:    ${SIGN_IDENTITY}"

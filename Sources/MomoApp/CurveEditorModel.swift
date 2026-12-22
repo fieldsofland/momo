@@ -39,10 +39,26 @@ public final class CurveEditorModel: ObservableObject {
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var cycleStart: Date = .distantPast
 
+    private struct SampleCacheKey: Equatable {
+        let mode: Mode
+        let points: BezierControlPoints
+        let easingDurationMs: Double
+        let spring: SpringPhysics
+        let plotSpanMs: Double
+    }
+
+    struct SampledCurveData {
+        let values: [Double]
+        let minValue: Double
+        let maxValue: Double
+    }
+
     private var original: MotionPreset? = nil
     @Published private var existing: [MotionPreset] = []
     private var previewTask: Task<Void, Never>? = nil
     private var frozenProgress: Double? = nil
+    private var cachedSamplesKey: SampleCacheKey? = nil
+    private var cachedSamples: SampledCurveData? = nil
 
     // MARK: - Lifecycle
 
@@ -65,10 +81,13 @@ public final class CurveEditorModel: ObservableObject {
         points = preset?.bezier.map { BezierControlPoints(x1: $0.x1, y1: $0.y1, x2: $0.x2, y2: $0.y2) }
             ?? BezierControlPoints(x1: 0.22, y1: 1, x2: 0.36, y2: 1)
         spring = preset?.spring.map { SpringPhysics($0) } ?? SpringPhysics(stiffness: 320, damping: 26)
-        easingDurationMs = preset?.model == .spring ? 320 : (preset?.durationMs ?? 320)
+        let rawDuration = preset?.model == .spring ? 320 : (preset?.durationMs ?? 320)
+        easingDurationMs = (rawDuration.isFinite && rawDuration > 0) ? max(1, rawDuration) : 320
         mode = preset?.model == .spring ? .spring : .easing
         name = preset?.name ?? PresetStore.uniqueName(base: mode.rawValue, existing: existing)
         saveError = nil
+        cachedSamplesKey = nil
+        cachedSamples = nil
     }
 
     func updateExistingPresets(_ presets: [MotionPreset]) {
@@ -121,23 +140,68 @@ public final class CurveEditorModel: ObservableObject {
 
     /// Time span of the plot's horizontal axis.
     var plotSpanMs: Double {
-        mode == .easing ? easingDurationMs : max(durationMs, settleMs) * 1.04
+        let raw = mode == .easing ? max(1, easingDurationMs) : max(durationMs, settleMs) * 1.04
+        return (raw.isFinite && raw > 0) ? max(1, raw) : 320
     }
 
     func value(atMs ms: Double) -> Double {
         switch mode {
         case .easing:
-            return CurveMath.evalCubicBezier(x: ms / easingDurationMs, x1: points.x1, y1: points.y1, x2: points.x2, y2: points.y2)
+            let denom = (easingDurationMs.isFinite && easingDurationMs > 0) ? max(1, easingDurationMs) : 320
+            return CurveMath.evalCubicBezier(x: ms / denom, x1: points.x1, y1: points.y1, x2: points.x2, y2: points.y2)
         case .spring:
             return spring.value(atSec: ms / 1000.0)
         }
     }
 
+    /// Cached evenly spaced values + extrema across the plot, invalidated only when curve parameters change.
+    func sampledCurveData() -> SampledCurveData {
+        let span = plotSpanMs
+        let key = SampleCacheKey(
+            mode: mode,
+            points: points,
+            easingDurationMs: easingDurationMs,
+            spring: spring,
+            plotSpanMs: span
+        )
+        if cachedSamplesKey == key, let cached = cachedSamples {
+            return cached
+        }
+
+        let cycles: Double
+        if mode == .spring {
+            let resp = spring.response
+            let rawCycles = (span > 0 && resp.isFinite && resp > 1e-4) ? (span / 1000.0 / resp) : 0
+            cycles = rawCycles.isFinite ? rawCycles : 0
+        } else {
+            cycles = 0
+        }
+        let count = cycles.isFinite ? max(160, min(900, Int(cycles * 28))) : 160
+        let safeSpan = (span.isFinite && span > 0) ? span : 320
+        var vals: [Double] = []
+        vals.reserveCapacity(count + 1)
+        var minV = Double.infinity
+        var maxV = -Double.infinity
+        for i in 0...count {
+            let v = value(atMs: safeSpan * Double(i) / Double(count))
+            let finiteV = v.isFinite ? v : 0
+            vals.append(finiteV)
+            if finiteV < minV { minV = finiteV }
+            if finiteV > maxV { maxV = finiteV }
+        }
+        let data = SampledCurveData(
+            values: vals,
+            minValue: minV.isFinite ? minV : 0,
+            maxValue: maxV.isFinite ? maxV : 1
+        )
+        cachedSamplesKey = key
+        cachedSamples = data
+        return data
+    }
+
     /// Evenly spaced values across the plot, dense enough to resolve every oscillation.
     func sampledValues() -> [Double] {
-        let cycles = mode == .spring ? plotSpanMs / 1000.0 / spring.response : 0
-        let count = max(160, min(900, Int(cycles * 28)))
-        return (0...count).map { value(atMs: plotSpanMs * Double($0) / Double(count)) }
+        sampledCurveData().values
     }
 
     /// Accept a cubic-bezier pasted into any field. Returns false when the text is something else.
@@ -164,13 +228,16 @@ public final class CurveEditorModel: ObservableObject {
         frozenProgress = nil
         cycleStart = Date()
         isPlaying = true
-        guard previewTask == nil else { return }
-        previewTask = Task { [weak self] in
-            // Restarting each cycle from here keeps the preview steady while parameters change mid-loop
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 30_000_000)
-                guard let self, !Task.isCancelled else { return }
-                guard Date().timeIntervalSince(self.cycleStart) >= self.cycleSec else { continue }
+        previewTask?.cancel()
+        previewTask = Task { @MainActor [weak self] in
+            // Sleep exact remaining duration rather than polling at 33Hz
+            while !Task.isCancelled, let self {
+                let remaining = self.cycleSec - Date().timeIntervalSince(self.cycleStart)
+                if remaining > 0.002 {
+                    try? await Task.sleep(for: .seconds(remaining))
+                    continue
+                }
+                guard !Task.isCancelled else { return }
                 if self.isLooping {
                     self.cycleStart = Date()
                 } else {

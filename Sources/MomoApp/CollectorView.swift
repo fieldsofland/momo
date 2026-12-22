@@ -155,9 +155,13 @@ public final class CollectorState: ObservableObject {
             if isRecording && hadAnyTouches {
                 finishTimer?.invalidate()
                 // 280 ms lift gap: crisp enough for rapid-fire swipes, forgiving enough for multi-finger staggers
-                finishTimer = Timer.scheduledTimer(withTimeInterval: 0.28, repeats: false) { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        self?.finalizeTake(rearm: true)
+                finishTimer = Timer.scheduledTimer(withTimeInterval: 0.28, repeats: false) { [weak self] timer in
+                    guard let self else {
+                        timer.invalidate()
+                        return
+                    }
+                    MainActor.assumeIsolated {
+                        self.finalizeTake(rearm: true)
                     }
                 }
             }
@@ -281,7 +285,7 @@ public struct CollectorRootView: View {
                         Capsule()
                             .fill(Color(red: 0.34, green: 0.85, blue: 0.64))
                             .frame(width: max(4, geo.size.width * progressFraction))
-                            .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.20), value: state.totalCount)
+                            .animation(MotionCurves.dease(duration: 0.20), value: state.totalCount)
                     }
                 }
                 .frame(height: 4)
@@ -302,7 +306,7 @@ public struct CollectorRootView: View {
                                 lineWidth: (state.isRecording || state.justSavedFlash) ? 2.0 : 1.0
                             )
                     )
-                    .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.14), value: state.justSavedFlash)
+                    .animation(MotionCurves.dease(duration: 0.14), value: state.justSavedFlash)
 
                 Canvas { ctx, size in
                     let trailsToDraw: [Int: [TouchSample]]
@@ -489,6 +493,14 @@ public final class CollectorController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         self.window = win
 
+        gestureGuard.onEvent = { [weak self] event in
+            if case .escapePressed = event {
+                Task { @MainActor [weak self] in
+                    self?.state.pauseRapidFire()
+                }
+            }
+        }
+
         _ = gestureGuard.start()
         state.onSuppressionChanged = { [weak self] suppress in
             self?.gestureGuard.setSuppressingSystemGestures(suppress)
@@ -524,9 +536,25 @@ public final class CollectorController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        if let m = keyDownMonitor { NSEvent.removeMonitor(m) }
+        if let m = keyDownMonitor {
+            NSEvent.removeMonitor(m)
+            keyDownMonitor = nil
+        }
         gestureGuard.stop()
         state.stopAll()
         NSApp.stop(nil)
+        if let event = NSEvent.otherEvent(
+            with: .applicationDefined,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0,
+            context: nil,
+            subtype: 0,
+            data1: 0,
+            data2: 0
+        ) {
+            NSApp.postEvent(event, atStart: true)
+        }
     }
 }

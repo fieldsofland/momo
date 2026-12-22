@@ -54,18 +54,35 @@ struct MotionRecipePreviewStage: View {
 
             Group {
                 if let forcedPhase {
-                    stageContent(for: current, elapsedMs: forcedPhase * current.totalCycleMs)
+                    RecipeStageBody(
+                        recipe: current,
+                        finish: finish,
+                        stageElapsedMs: forcedPhase * current.totalCycleMs,
+                        opacity: 1.0
+                    )
+                    .equatable()
                 } else if isAnimating {
                     TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
                         let elapsed = max(0.0, context.date.timeIntervalSince(startDate) * 1000.0)
                         let sample = Self.loopSample(for: current, elapsedMs: elapsed)
-                        stageContent(for: current, elapsedMs: sample.stageElapsedMs)
-                            .opacity(sample.opacity)
+                        RecipeStageBody(
+                            recipe: current,
+                            finish: finish,
+                            stageElapsedMs: sample.stageElapsedMs,
+                            opacity: sample.opacity
+                        )
+                        .equatable()
                     }
                 } else {
                     // Resting calm state: show clean settled composition
                     let restMs: Double = (current.role == .exit || current.role == .emphasis) ? 0 : current.totalCycleMs
-                    stageContent(for: current, elapsedMs: restMs)
+                    RecipeStageBody(
+                        recipe: current,
+                        finish: finish,
+                        stageElapsedMs: restMs,
+                        opacity: 1.0
+                    )
+                    .equatable()
                 }
             }
             .opacity(forcedPhase != nil ? 1.0 : switchOpacity)
@@ -237,6 +254,19 @@ struct MotionRecipePreviewStage: View {
                 return (0, 0.0)
             }
         }
+    }
+}
+
+/// Equatable preview body so static holds and empty breaths skip SwiftUI view diffing during 60fps playback.
+private struct RecipeStageBody: View, Equatable {
+    let recipe: MotionRecipe
+    let finish: MacBookFinish
+    let stageElapsedMs: Double
+    let opacity: Double
+
+    var body: some View {
+        stageContent(for: recipe, elapsedMs: stageElapsedMs)
+            .opacity(opacity)
     }
 
     @ViewBuilder
@@ -1154,7 +1184,9 @@ struct MotionRecipeGlyph: View {
 @MainActor
 public final class MotionRecipeEditorModel: ObservableObject {
     @Published public var editingId: String? = nil
-    @Published public var name: String = ""
+    @Published public var name: String = "" {
+        didSet { if name != oldValue { saveError = nil } }
+    }
     @Published public var subject: MotionSubject = .list
     @Published public var role: MotionRole = .entrance
     @Published public var direction: MotionRecipeDirection = .up
@@ -1170,6 +1202,10 @@ public final class MotionRecipeEditorModel: ObservableObject {
     @Published public var clippedMask: Bool = false
     @Published public var saveError: String? = nil
 
+    private var originalRole: MotionRole? = nil
+    private var originalFromOpacity: Double? = nil
+    private var originalToOpacity: Double? = nil
+
     public var isEditingExisting: Bool { editingId != nil }
 
     public var canSave: Bool {
@@ -1180,6 +1216,9 @@ public final class MotionRecipeEditorModel: ObservableObject {
         saveError = nil
         if let recipe {
             editingId = recipe.id
+            originalRole = recipe.role
+            originalFromOpacity = recipe.fromOpacity
+            originalToOpacity = recipe.toOpacity
             name = recipe.name
             subject = recipe.subject
             role = recipe.role
@@ -1196,6 +1235,9 @@ public final class MotionRecipeEditorModel: ObservableObject {
             clippedMask = recipe.clippedMask
         } else {
             editingId = nil
+            originalRole = nil
+            originalFromOpacity = nil
+            originalToOpacity = nil
             name = "Custom Stagger"
             subject = .list
             role = .entrance
@@ -1221,11 +1263,12 @@ public final class MotionRecipeEditorModel: ObservableObject {
 
     public func selectCurve(_ preset: MotionPreset) {
         curveName = preset.name
-        if let b = preset.bezier {
+        if preset.model == .spring, let s = preset.spring {
+            spring = s
+            bezier = preset.bezier ?? bezier
+        } else if let b = preset.bezier {
             bezier = b
             spring = nil
-        } else if let s = preset.spring {
-            spring = s
         }
     }
 
@@ -1390,6 +1433,10 @@ public final class MotionRecipeEditorModel: ObservableObject {
             ? StaggerSpec(stepMs: staggerMs, maxTotalDelayMs: max(staggerMs, maxTotalDelayMs))
             : nil
 
+        let defaultFromOpacity: Double = (isExit || isEmphasis || isTransition) ? 1 : 0
+        let defaultToOpacity: Double = isExit ? 0 : (isEmphasis ? 0.86 : 1)
+        let preserveOpacity = (editingId != nil && role == originalRole)
+
         return MotionRecipe(
             id: editingId ?? "",
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1402,8 +1449,8 @@ public final class MotionRecipeEditorModel: ObservableObject {
             durationMs: durationMs,
             stagger: staggerSpec,
             offsetPx: offsetPx,
-            fromOpacity: (isExit || isEmphasis || isTransition) ? 1 : 0,
-            toOpacity: isExit ? 0 : (isEmphasis ? 0.86 : 1),
+            fromOpacity: preserveOpacity ? (originalFromOpacity ?? defaultFromOpacity) : defaultFromOpacity,
+            toOpacity: preserveOpacity ? (originalToOpacity ?? defaultToOpacity) : defaultToOpacity,
             fromScale: (isExit || isEmphasis) ? 1.0 : fromScale,
             toScale: (isExit || isEmphasis) ? fromScale : 1.0,
             blurPx: blurPx > 0.5 ? blurPx : nil,
@@ -1440,6 +1487,7 @@ struct MotionRecipeEditorView: View {
                             .padding(.horizontal, 8)
                     }
                     .menuStyle(.borderlessButton)
+                    .environment(\.colorScheme, finish.isLightFinish ? .light : .dark)
                 }
                 .frame(width: 86, height: 26)
 
@@ -1492,6 +1540,21 @@ struct MotionRecipeEditorView: View {
                     forcedPhase: state.forcedRecipePreviewPhase
                 )
                 .padding(7)
+
+                if let error = model.saveError {
+                    Text(error)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(finish.accentColor)
+                        .lineLimit(3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(finish.chassisGradient[0], in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .allowsHitTesting(false)
+                }
             }
             .frame(height: 112)
             .padding(.horizontal, 7)
@@ -1515,6 +1578,7 @@ struct MotionRecipeEditorView: View {
                             .padding(.horizontal, 8)
                     }
                     .menuStyle(.borderlessButton)
+                    .environment(\.colorScheme, finish.isLightFinish ? .light : .dark)
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 26)
@@ -1572,6 +1636,7 @@ struct MotionRecipeEditorView: View {
                     label: "Duration in Milliseconds",
                     icon: .duration,
                     value: model.durationMs,
+                    readValue: { model.durationMs },
                     range: 60...2400,
                     step: 10,
                     scrubSensitivity: 2.0,
@@ -1589,6 +1654,7 @@ struct MotionRecipeEditorView: View {
                         label: "Stagger Step in Milliseconds",
                         icon: .stagger,
                         value: model.staggerMs,
+                        readValue: { model.staggerMs },
                         range: 0...600,
                         step: 5,
                         scrubSensitivity: 1.0,
@@ -1606,6 +1672,7 @@ struct MotionRecipeEditorView: View {
                     label: "Offset Distance in Points",
                     icon: .offset,
                     value: model.offsetPx,
+                    readValue: { model.offsetPx },
                     range: 0...120,
                     step: 1,
                     scrubSensitivity: 0.4,
@@ -1622,6 +1689,7 @@ struct MotionRecipeEditorView: View {
                     label: "Blur Radius in Pixels",
                     icon: .blur,
                     value: model.blurPx,
+                    readValue: { model.blurPx },
                     range: 0...24,
                     step: 1,
                     scrubSensitivity: 0.15,
@@ -1649,6 +1717,9 @@ struct MotionRecipeEditorView: View {
                     .padding(.horizontal, 8)
                     .frame(height: 26)
                     .background(RecessedWell(finish: finish, cornerRadius: 6.5))
+                    .onSubmit {
+                        state.saveRecipeEditor()
+                    }
 
                 if model.isEditingExisting, let editId = model.editingId {
                     Button {

@@ -4,7 +4,7 @@
 #include <stdlib.h>
 
 typedef void *MTDeviceRef;
-typedef int (*MTContactCallbackFunction)(int device, MPMTTouch *data, int nFingers, double timestamp, int frame);
+typedef int (*MTContactCallbackFunction)(MTDeviceRef device, MPMTTouch *data, int nFingers, double timestamp, int frame);
 
 typedef CFArrayRef (*MTDeviceCreateListFn)(void);
 typedef void (*MTRegisterContactFrameCallbackFn)(MTDeviceRef, MTContactCallbackFunction);
@@ -20,10 +20,12 @@ static MTDeviceStartFn g_start_dev = NULL;
 static MTDeviceStopFn g_stop_dev = NULL;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_idle_cond = PTHREAD_COND_INITIALIZER;
 static MPMTFrameCallback g_user_callback = NULL;
 static void *g_user_context = NULL;
 static CFArrayRef g_active_devices = NULL;
 static bool g_running = false;
+static int g_in_flight = 0;
 
 static bool load_framework_locked(void) {
     if (g_mt_handle != NULL) {
@@ -41,19 +43,26 @@ static bool load_framework_locked(void) {
     return g_create_list && g_register_cb && g_start_dev && g_stop_dev;
 }
 
-static int internal_mt_callback(int device, MPMTTouch *data, int nFingers, double timestamp, int frame) {
+static int internal_mt_callback(MTDeviceRef device, MPMTTouch *data, int nFingers, double timestamp, int frame) {
     (void)device;
     MPMTFrameCallback cb = NULL;
     void *ctx = NULL;
     pthread_mutex_lock(&g_lock);
-    if (g_running) {
+    if (g_running && g_user_callback != NULL) {
         cb = g_user_callback;
         ctx = g_user_context;
+        g_in_flight++;
     }
     pthread_mutex_unlock(&g_lock);
 
     if (cb != NULL) {
         cb(data, nFingers, timestamp, frame, ctx);
+        pthread_mutex_lock(&g_lock);
+        g_in_flight--;
+        if (g_in_flight == 0) {
+            pthread_cond_broadcast(&g_idle_cond);
+        }
+        pthread_mutex_unlock(&g_lock);
     }
     return 0;
 }
@@ -61,14 +70,17 @@ static int internal_mt_callback(int device, MPMTTouch *data, int nFingers, doubl
 bool mp_mt_is_available(void) {
     pthread_mutex_lock(&g_lock);
     bool ok = load_framework_locked();
-    if (ok) {
-        CFArrayRef list = g_create_list();
-        ok = (list != NULL && CFArrayGetCount(list) > 0);
-        if (list != NULL) {
-            CFRelease(list);
-        }
-    }
+    MTDeviceCreateListFn create_list = ok ? g_create_list : NULL;
     pthread_mutex_unlock(&g_lock);
+
+    if (!create_list) {
+        return false;
+    }
+    CFArrayRef list = create_list();
+    ok = (list != NULL && CFArrayGetCount(list) > 0);
+    if (list != NULL) {
+        CFRelease(list);
+    }
     return ok;
 }
 
@@ -96,19 +108,49 @@ bool mp_mt_start(MPMTFrameCallback callback, void *context) {
     g_active_devices = list;
     g_running = true;
 
+    CFRetain(list);
+    MTRegisterContactFrameCallbackFn register_cb = g_register_cb;
+    MTUnregisterContactFrameCallbackFn unregister_cb = g_unregister_cb;
+    MTDeviceStartFn start_dev = g_start_dev;
+    MTDeviceStopFn stop_dev = g_stop_dev;
+    pthread_mutex_unlock(&g_lock);
+
     CFIndex count = CFArrayGetCount(list);
     for (CFIndex i = 0; i < count; i++) {
         MTDeviceRef dev = (MTDeviceRef)CFArrayGetValueAtIndex(list, i);
-        g_register_cb(dev, internal_mt_callback);
-        g_start_dev(dev, 0);
+        register_cb(dev, internal_mt_callback);
+        start_dev(dev, 0);
     }
+
+    // If mp_mt_stop() raced while starting devices outside g_lock, cleanly stop them now.
+    pthread_mutex_lock(&g_lock);
+    bool still_running = g_running && g_active_devices == list;
     pthread_mutex_unlock(&g_lock);
+
+    if (!still_running) {
+        for (CFIndex i = 0; i < count; i++) {
+            MTDeviceRef dev = (MTDeviceRef)CFArrayGetValueAtIndex(list, i);
+            if (unregister_cb) {
+                unregister_cb(dev, internal_mt_callback);
+            }
+            if (stop_dev) {
+                stop_dev(dev);
+            }
+        }
+        CFRelease(list);
+        return false;
+    }
+
+    CFRelease(list);
     return true;
 }
 
 void mp_mt_stop(void) {
     pthread_mutex_lock(&g_lock);
     if (!g_running) {
+        while (g_in_flight > 0) {
+            pthread_cond_wait(&g_idle_cond, &g_lock);
+        }
         pthread_mutex_unlock(&g_lock);
         return;
     }
@@ -117,19 +159,27 @@ void mp_mt_stop(void) {
     g_user_context = NULL;
     CFArrayRef list = g_active_devices;
     g_active_devices = NULL;
+    MTUnregisterContactFrameCallbackFn unregister_cb = g_unregister_cb;
+    MTDeviceStopFn stop_dev = g_stop_dev;
     pthread_mutex_unlock(&g_lock);
 
     if (list != NULL) {
         CFIndex count = CFArrayGetCount(list);
         for (CFIndex i = 0; i < count; i++) {
             MTDeviceRef dev = (MTDeviceRef)CFArrayGetValueAtIndex(list, i);
-            if (g_unregister_cb) {
-                g_unregister_cb(dev, internal_mt_callback);
+            if (unregister_cb) {
+                unregister_cb(dev, internal_mt_callback);
             }
-            if (g_stop_dev) {
-                g_stop_dev(dev);
+            if (stop_dev) {
+                stop_dev(dev);
             }
         }
         CFRelease(list);
     }
+
+    pthread_mutex_lock(&g_lock);
+    while (g_in_flight > 0) {
+        pthread_cond_wait(&g_idle_cond, &g_lock);
+    }
+    pthread_mutex_unlock(&g_lock);
 }

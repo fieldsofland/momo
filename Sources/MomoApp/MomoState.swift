@@ -117,7 +117,7 @@ public final class MomoState: ObservableObject {
     @Published public var statusLine: String = ""
     @Published public var didAutoPaste: Bool = false
 
-    // Replay, light-sweep & animated FactMachine checkmark clocks (0..1)
+    // Replay, light-sweep & animated checkmark clocks (0..1)
     @Published public var replayProgress: Double = 0
     @Published public var refineMorphProgress: Double = 0
     @Published public var specimenRevealProgress: Double = 0

@@ -129,7 +129,13 @@ cat > "${STAGING_APP}/Contents/Info.plist" <<EOF
 EOF
 
 echo "Signing ${APP_NAME}.app with: ${SIGN_IDENTITY}"
-codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$STAGING_APP"
+if [[ "$SIGN_IDENTITY" == Developer\ ID\ Application:* ]]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "${STAGING_APP}/Contents/MacOS/momo"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGING_APP"
+else
+  codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "${STAGING_APP}/Contents/MacOS/momo"
+  codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$STAGING_APP"
+fi
 codesign --verify --deep --strict "$STAGING_APP"
 
 UID_NUM="$(id -u)"
@@ -137,15 +143,24 @@ UID_NUM="$(id -u)"
 echo "Stopping any running Momo HUD instances..."
 launchctl bootout "gui/${UID_NUM}/${BUNDLE_ID}" >/dev/null 2>&1 || true
 
-# Stop only HUD instances (skip CLI subcommands and MCP servers)
-while IFS= read -r pid; do
-  [[ -z "$pid" ]] && continue
-  cmd="$(ps -p "$pid" -o args= 2>/dev/null || true)"
-  if [[ "$cmd" =~ [[:space:]](mcp|harness|list|show|import|snapshot-ui|collect|record)([[:space:]]|$) ]]; then
+# Stop only anchored Momo HUD binaries (skip unrelated processes and CLI/MCP subcommands)
+while IFS= read -r line; do
+  [[ -z "$line" ]] && continue
+  pid="${line%% *}"
+  rest="${line#* }"
+  exe="${rest%% *}"
+  if [[ "$pid" == "$$" || "$pid" == "$PPID" ]]; then
+    continue
+  fi
+  case "$exe" in
+    /Applications/Momo.app/Contents/MacOS/momo|/usr/local/bin/momo|*/.build/release/momo|*/.build/debug/momo) ;;
+    *) continue ;;
+  esac
+  if [[ "$rest" =~ [[:space:]](mcp|harness|list|show|import|snapshot-ui|collect|record)([[:space:]]|$) ]]; then
     continue
   fi
   kill "$pid" >/dev/null 2>&1 || true
-done < <(pgrep -f '(/Applications/Momo\.app/Contents/MacOS/momo|\.build/(release|debug)/momo)' 2>/dev/null || true)
+done < <(ps -axo pid=,args= 2>/dev/null | sed -e 's/^[[:space:]]*//' || true)
 
 sleep 0.3
 
@@ -177,6 +192,10 @@ mkdir -p "$CLI_DIR"
 ln -sf "${APP_DEST}/Contents/MacOS/momo" "$CLI_DEST"
 
 mkdir -p "$LOG_DIR"
+
+if [[ -f "/Library/LaunchAgents/${BUNDLE_ID}.plist" ]]; then
+  echo "Note: /Library/LaunchAgents/${BUNDLE_ID}.plist is present from a .pkg install; remove it with sudo rm if you want only the per-user LaunchAgent." >&2
+fi
 
 if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
   mkdir -p "$LAUNCH_AGENTS_DIR"
@@ -213,7 +232,11 @@ fi
 
 if [[ "$NO_LAUNCH" -eq 0 ]]; then
   : > "$LOG_PATH"
-  if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
+  if [[ -f "/Library/LaunchAgents/${BUNDLE_ID}.plist" ]]; then
+  echo "Note: /Library/LaunchAgents/${BUNDLE_ID}.plist is present from a .pkg install; remove it with sudo rm if you want only the per-user LaunchAgent." >&2
+fi
+
+if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
     echo "Starting Momo via LaunchAgent..."
     launchctl enable "gui/${UID_NUM}/${BUNDLE_ID}" >/dev/null 2>&1 || true
     BOOTSTRAPPED=0
@@ -237,6 +260,10 @@ echo ""
 echo "Installed:"
 echo "  App:          ${APP_DEST}"
 echo "  CLI:          ${CLI_DEST} -> ${APP_DEST}/Contents/MacOS/momo"
+if [[ -f "/Library/LaunchAgents/${BUNDLE_ID}.plist" ]]; then
+  echo "Note: /Library/LaunchAgents/${BUNDLE_ID}.plist is present from a .pkg install; remove it with sudo rm if you want only the per-user LaunchAgent." >&2
+fi
+
 if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
   echo "  LaunchAgent:  ${LAUNCH_AGENT_PLIST}"
   echo "  Log:          ${LOG_PATH}"

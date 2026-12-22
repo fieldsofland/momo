@@ -17,13 +17,35 @@ Use your MacBook Force Touch trackpad to physically perform easing curves, sprin
 
 ## Installation and Quick Start
 
-### Install Signed App Bundle and Login Item
+**Requirements:** Apple Silicon (`arm64`), macOS 14.0 or later.
+
+### Install With the macOS Package Installer (`.pkg`)
+
+Download `Momo-0.2.0-arm64.pkg` from the [GitHub Releases](https://github.com/fieldsofland/motionpad/releases) page, or build a signed and notarized installer locally:
+
+```bash
+# Signed and notarized release package (requires a stored notarytool keychain profile)
+./scripts/build-pkg.sh --notary-profile <keychain-profile>
+
+# Locally signed package without cloud notarization
+./scripts/build-pkg.sh --skip-notarize
+```
+
+`scripts/build-pkg.sh` builds a clean release binary, strips local debug paths, signs `Momo.app` with hardened runtime, and outputs `dist/Momo-0.2.0-arm64.pkg` installing `/Applications/Momo.app`, an optional `/usr/local/bin/momo` CLI symlink, and an optional Start at Login LaunchAgent.
+
+### Install Signed App Bundle From Source
 
 ```bash
 ./scripts/install.sh
 ```
 
-`scripts/install.sh` builds the release binary, packages and signs `/Applications/Momo.app`, symlinks `~/.local/bin/momo`, installs a LaunchAgent logging to `~/Library/Logs/Momo.log`, and launches Momo in standby mode. Pass `--skip-build`, `--no-launch`, or `--no-login-item` to customize.
+`scripts/install.sh` builds the release binary, packages and signs `/Applications/Momo.app`, symlinks `~/.local/bin/momo`, installs a per-user LaunchAgent logging to `~/Library/Logs/Momo.log`, and launches Momo in standby mode. Pass `--skip-build`, `--no-launch`, or `--no-login-item` to customize. (If `/Applications/Momo.app` was previously installed by the `.pkg` as `root`, remove it with `sudo rm -rf /Applications/Momo.app` before switching to a source install.)
+
+To regenerate `Assets/AppIcon.icns` and `Assets/AppIcon-1024.png` from the Starlight Kinetic Cut vector spec:
+
+```bash
+swift scripts/generate-app-icon.swift
+```
 
 ### Run Directly From Source
 
@@ -83,3 +105,18 @@ You can import motion tokens automatically with `momo import /path/to/repo` (or 
 ```
 
 See [DESIGN.md](DESIGN.md) for Momo's animation and interaction philosophy.
+
+## Uninstall
+
+To completely remove Momo installed via the `.pkg` installer or `scripts/install.sh`:
+
+```bash
+launchctl bootout "gui/$(id -u)/com.fieldsofland.momo" 2>/dev/null || true
+sudo rm -rf /Applications/Momo.app /Library/LaunchAgents/com.fieldsofland.momo.plist /usr/local/bin/momo
+rm -f ~/Library/LaunchAgents/com.fieldsofland.momo.plist ~/.local/bin/momo
+sudo pkgutil --forget com.fieldsofland.momo.app 2>/dev/null || true
+sudo pkgutil --forget com.fieldsofland.momo.cli 2>/dev/null || true
+sudo pkgutil --forget com.fieldsofland.momo.launchagent 2>/dev/null || true
+```
+
+Your personal curves, recipes, and takes remain untouched in `~/.momo/` unless you remove that folder manually.

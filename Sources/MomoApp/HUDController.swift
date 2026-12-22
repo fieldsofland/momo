@@ -114,9 +114,9 @@ public final class HUDController: NSObject {
     private let hotkeyGuard = HotkeyAndGestureGuard()
     private let springSnapper = WindowSpringSnapper()
 
-    private let panelSize = CGSize(width: 512, height: 512)
+    private let panelSize = CGSize(width: 540, height: 540)
     private let clipboard = ClipboardDelivery()
-    private let shadowInset: CGFloat = 76
+    private let shadowInset: CGFloat = 88
     private let edgePadding: CGFloat = 20
 
     private var panel: FloatingHUDPanel?
@@ -732,9 +732,16 @@ public final class HUDController: NSObject {
     /// Gesture-driven 1:1 interactive horizontal paging between Curves (0.0) and Motion (1.0).
     /// Tracks finger delta live with rubber-band edge resistance and velocity-projected snap on finger lift.
     private func handleMenuSwipeEvent(_ event: NSEvent) -> Bool {
-        guard state.phase == .menu,
-              let panel,
-              event.window === panel || panel.frame.contains(NSEvent.mouseLocation) else {
+        guard state.phase == .menu, let panel else {
+            return false
+        }
+        let visibleLocal = state.anchor.visibleRectInPanel(
+            cardSize: state.visibleCardSize,
+            panelSize: panelSize,
+            shadowInset: shadowInset
+        )
+        let visibleScreen = panel.convertToScreen(visibleLocal).insetBy(dx: -4, dy: -4)
+        guard visibleScreen.contains(NSEvent.mouseLocation) else {
             return false
         }
         state.touchMenuActivity()

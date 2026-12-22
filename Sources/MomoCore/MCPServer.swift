@@ -208,7 +208,8 @@ public final class MCPServer: @unchecked Sendable {
             }
 
         case "analyze_motion":
-            guard let framesObj = args["frames"],
+            guard let framesObj = args["frames"] as? [Any],
+                  JSONSerialization.isValidJSONObject(framesObj),
                   let framesData = try? JSONSerialization.data(withJSONObject: framesObj),
                   let frames = try? JSONDecoder().decode([TrackpadFrame].self, from: framesData) else {
                 return toolResult(id: id, text: "Invalid or missing frames array", isError: true)

@@ -363,6 +363,15 @@ final class PresetEditorAndMCPTests: XCTestCase {
         XCTAssertEqual(schema["required"] as? [String], ["name"])
     }
 
+    func testAnalyzeMotionRejectsNonArrayFramesWithoutCrashing() throws {
+        let invalidInputs: [Any] = ["not-an-array", 42, true, ["tMs": 0], NSNull()]
+        for invalid in invalidInputs {
+            let reply = try call("analyze_motion", ["frames": invalid])
+            XCTAssertTrue(reply.isError, "Expected error for invalid frames: \(invalid)")
+            XCTAssertTrue(reply.text.contains("Invalid or missing frames array"), reply.text)
+        }
+    }
+
     func testAddEasingInEveryAcceptedForm() throws {
         let forms: [[String: Any]] = [
             ["cubicBezier": "cubic-bezier(0.22, 1, 0.36, 1)"],

@@ -128,6 +128,10 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     }
 
     public static func openAccessibilitySettings() {
+        // Trigger macOS's native trust prompt first so Momo is automatically registered in
+        // System Settings -> Privacy & Security -> Accessibility on clean machines.
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }

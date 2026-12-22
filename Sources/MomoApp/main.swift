@@ -220,8 +220,45 @@ private final class MomoAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Non-blocking per-user single-instance file lock so starting `momo` while the Login Item
+/// HUD is already active exits cleanly instead of spawning a duplicate corner pill.
+private final class SingleInstanceLock {
+    private let fd: Int32
+
+    private init(fd: Int32) {
+        self.fd = fd
+    }
+
+    static func acquireHUDLock() -> SingleInstanceLock? {
+        let dir = MomoPaths.momoDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lockPath = dir.appendingPathComponent(".hud.lock").path
+        let fd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return nil }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            close(fd)
+            return nil
+        }
+        return SingleInstanceLock(fd: fd)
+    }
+
+    deinit {
+        flock(fd, LOCK_UN)
+        close(fd)
+    }
+}
+
 @MainActor
 func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext?, timeScale: Double, format: OutputFormat) -> Int32 {
+    var instanceLock: SingleInstanceLock? = nil
+    if !oneShot {
+        guard let acquired = SingleInstanceLock.acquireHUDLock() else {
+            writeStderr("Momo HUD is already running.\n")
+            return 0
+        }
+        instanceLock = acquired
+    }
+
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
 
@@ -255,7 +292,7 @@ func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext?, time
     }
 
     controller.show()
-    withExtendedLifetime(appDelegate) {
+    withExtendedLifetime((appDelegate, instanceLock)) {
         app.run()
     }
 

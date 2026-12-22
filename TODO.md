@@ -12,13 +12,13 @@
 ## Planned Features (Backlog)
 
 ### Motion Palettes
-- Group easing curves, springs, bounces, and paths into named **Palettes** (for example: FactMachine, Menu, MTS, Web UI, Film).
+- Group easing curves, springs, bounces, and paths into named **Palettes** (for example: Web UI, iOS App, Design System, Film).
 - Fast palette switcher inside the **Curves** drawer so you only see the curves relevant to the project you are working on.
 - Support saving a drawn curve or editor curve directly into a chosen palette.
 - MCP support for palettes (`list_palettes`, `add_preset` with `palette`, bulk-importing a project's motion tokens from code into its own palette).
 - Optional export/share of a palette as JSON, CSS custom properties, Swift tokens, or Framer/Reanimated config.
 
 ## Future Ideas
-- [ ] **Internal T3 Code Native Motion Chips:** Custom composer/thread inline pill renderer in an internal T3 Code build that recognizes Momo tokens (for example `In Instant (0.09, 0.70, 0.33, 1.00 / 250ms)` or `mo_xxxxxx`) and renders a native interactive pill with a hover curve preview.
+- [ ] **Inline Motion Chip Rendering:** Custom composer/thread inline pill renderer for coding agent UIs that recognizes Momo tokens (for example `In Instant (0.09, 0.70, 0.33, 1.00 / 250ms)` or `mo_xxxxxx`) and renders an interactive pill with a hover curve preview.
 - [ ] Optional macOS Menu Bar status item using the monochrome Orbit template mark (for quick quit, settings, or launch-at-login toggle).
 - [ ] Rename GitHub repository from `fieldsofland/motionpad` to `fieldsofland/momo`.

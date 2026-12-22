@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-// MARK: - Orbit Brand Mark (14 pt Companion Icon for Standby Pill & Menu Bar)
+// MARK: - Orbit Brand Mark (Kinetic Cut with Optical Small-Size Compensation)
 
 public struct OrbitMarkView: View {
     public let finish: MacBookFinish?
@@ -14,37 +14,94 @@ public struct OrbitMarkView: View {
         self.monochrome = monochrome
     }
 
+    private var palette: (ring: Color, warm: Color, cool: Color) {
+        if monochrome {
+            return (.primary, .primary, .primary)
+        }
+        switch finish {
+        case .dynamicBlack:
+            return (
+                Color(red: 0.961, green: 0.961, blue: 0.969).opacity(0.86),
+                Color.white,
+                Color(red: 0.698, green: 0.718, blue: 0.761)
+            )
+        case .midnight:
+            return (
+                Color(red: 0.878, green: 0.910, blue: 0.949).opacity(0.72),
+                Color(red: 0.749, green: 0.918, blue: 1.000),
+                Color(red: 0.498, green: 0.722, blue: 0.878)
+            )
+        case .starlight:
+            return (
+                Color(red: 0.149, green: 0.145, blue: 0.161).opacity(0.72),
+                Color(red: 0.580, green: 0.388, blue: 0.200),
+                Color(red: 0.290, green: 0.349, blue: 0.412)
+            )
+        case .silver:
+            return (
+                Color(red: 0.122, green: 0.129, blue: 0.149).opacity(0.72),
+                Color(red: 0.580, green: 0.388, blue: 0.200),
+                Color(red: 0.231, green: 0.322, blue: 0.431)
+            )
+        case .spaceGray:
+            return (
+                Color(red: 0.941, green: 0.937, blue: 0.918).opacity(0.72),
+                Color(red: 1.000, green: 0.831, blue: 0.600),
+                Color(red: 0.749, green: 0.918, blue: 1.000)
+            )
+        case .spaceBlack, .none:
+            return (
+                Color(red: 0.925, green: 0.922, blue: 0.902).opacity(0.72),
+                Color(red: 1.000, green: 0.831, blue: 0.600),
+                Color(red: 0.749, green: 0.918, blue: 1.000)
+            )
+        }
+    }
+
     public var body: some View {
+        let pal = palette
         Canvas { ctx, sz in
+            let dim = min(sz.width, sz.height)
+            let smallT = max(0.0, min(1.0, (36.0 - dim) / 20.0))
+            let strokeBoost = 1.0 + 0.32 * smallT
+            let nodeBoost = 1.0 + 0.32 * smallT
+
             let cx = sz.width * 0.5
             let cy = sz.height * 0.5
-            let rx = sz.width * 0.38
-            let ry = sz.height * 0.225
-            let ringStroke = max(1.15, sz.width * 0.095)
-            let orbR = max(1.35, sz.width * 0.115)
+            let rx = dim * 0.375
+            let ry = dim * 0.270
+            let ringStroke = dim * 0.090 * strokeBoost
+            let orbR = dim * 0.1175 * nodeBoost
+            let gapR = dim * 0.080 * (1.0 - 0.15 * smallT)
+            let cutR = orbR + gapR
 
+            // Kinetic Cut ring: punch clean negative-space halos around both nodes on an isolated layer
+            ctx.drawLayer { layer in
+                layer.translateBy(x: cx, y: cy)
+                layer.rotate(by: .degrees(-32))
+
+                let track = Path(ellipseIn: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
+                layer.stroke(
+                    track,
+                    with: .color(pal.ring),
+                    style: StrokeStyle(lineWidth: ringStroke, lineCap: .round)
+                )
+
+                layer.blendMode = .destinationOut
+                let warmCut = Path(ellipseIn: CGRect(x: rx - cutR, y: -cutR, width: cutR * 2, height: cutR * 2))
+                let coolCut = Path(ellipseIn: CGRect(x: -rx - cutR, y: -cutR, width: cutR * 2, height: cutR * 2))
+                layer.fill(warmCut, with: .color(.black))
+                layer.fill(coolCut, with: .color(.black))
+            }
+
+            // Leading (warm, upper-right) and trailing (cool, lower-left) motion nodes
             ctx.translateBy(x: cx, y: cy)
             ctx.rotate(by: .degrees(-32))
 
-            let track = Path(ellipseIn: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
-            let ringColor: Color = monochrome
-                ? Color.primary
-                : (finish?.primaryInk.opacity(0.68) ?? Color.white.opacity(0.72))
-            ctx.stroke(track, with: .color(ringColor), style: StrokeStyle(lineWidth: ringStroke, lineCap: .round))
-
             let warmOrb = Path(ellipseIn: CGRect(x: rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2))
             let coolOrb = Path(ellipseIn: CGRect(x: -rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2))
-
-            if monochrome {
-                ctx.fill(warmOrb, with: .color(.primary))
-                ctx.fill(coolOrb, with: .color(.primary))
-            } else if finish?.isLightFinish == true {
-                ctx.fill(warmOrb, with: .color(Color(red: 0.56, green: 0.40, blue: 0.24)))
-                ctx.fill(coolOrb, with: .color(Color(red: 0.28, green: 0.34, blue: 0.42)))
-            } else {
-                ctx.fill(warmOrb, with: .color(Color(red: 1.00, green: 0.85, blue: 0.64)))
-                ctx.fill(coolOrb, with: .color(Color(red: 0.76, green: 0.91, blue: 1.00)))
-            }
+            ctx.fill(warmOrb, with: .color(pal.warm))
+            ctx.fill(coolOrb, with: .color(pal.cool))
         }
         .frame(width: size, height: size)
     }
@@ -52,23 +109,42 @@ public struct OrbitMarkView: View {
     /// Render a crisp macOS template NSImage for the system Menu Bar status item.
     @MainActor
     public static func menuBarTemplateImage() -> NSImage {
-        let sz = NSSize(width: 16, height: 16)
-        let img = NSImage(size: sz, flipped: false) { rect in
-            NSColor.labelColor.setStroke()
-            NSColor.labelColor.setFill()
-            let ctx = NSGraphicsContext.current?.cgContext
-            ctx?.saveGState()
-            ctx?.translateBy(x: rect.midX, y: rect.midY)
-            ctx?.rotate(by: -32.0 * .pi / 180.0)
-            let rx: CGFloat = 5.6
-            let ry: CGFloat = 3.3
-            let orbit = NSBezierPath(ovalIn: NSRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
-            orbit.lineWidth = 1.4
-            orbit.stroke()
-            let orbR: CGFloat = 1.65
-            NSBezierPath(ovalIn: NSRect(x: rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2)).fill()
-            NSBezierPath(ovalIn: NSRect(x: -rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2)).fill()
-            ctx?.restoreGState()
+        let dim: CGFloat = 16
+        let sz = NSSize(width: dim, height: dim)
+        let img = NSImage(size: sz, flipped: true) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let smallT: CGFloat = 1.0 // 16pt optical compensation
+            let strokeBoost: CGFloat = 1.0 + 0.32 * smallT
+            let nodeBoost: CGFloat = 1.0 + 0.32 * smallT
+
+            let rx = dim * 0.375
+            let ry = dim * 0.270
+            let ringStroke = dim * 0.090 * strokeBoost
+            let orbR = dim * 0.1175 * nodeBoost
+            let gapR = dim * 0.080 * (1.0 - 0.15 * smallT)
+            let cutR = orbR + gapR
+
+            ctx.saveGState()
+            ctx.translateBy(x: rect.midX, y: rect.midY)
+            ctx.rotate(by: -32.0 * .pi / 180.0)
+
+            // Isolated transparency layer for crisp Kinetic Cut ring knockouts
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            ctx.setLineWidth(ringStroke)
+            ctx.setLineCap(.round)
+            ctx.strokeEllipse(in: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
+
+            ctx.setBlendMode(.clear)
+            ctx.fillEllipse(in: CGRect(x: rx - cutR, y: -cutR, width: cutR * 2, height: cutR * 2))
+            ctx.fillEllipse(in: CGRect(x: -rx - cutR, y: -cutR, width: cutR * 2, height: cutR * 2))
+            ctx.endTransparencyLayer()
+
+            ctx.setBlendMode(.normal)
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.fillEllipse(in: CGRect(x: rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2))
+            ctx.fillEllipse(in: CGRect(x: -rx - orbR, y: -orbR, width: orbR * 2, height: orbR * 2))
+            ctx.restoreGState()
             return true
         }
         img.isTemplate = true
@@ -219,7 +295,7 @@ public struct HugeIcon: View {
     }
 }
 
-// MARK: - FactMachine-Inspired Tactile macOS Keycap Button Style
+// MARK: - Tactile macOS Keycap Button Style
 
 public struct MotionKeycapStyle: ButtonStyle {
     public let finish: MacBookFinish
@@ -278,7 +354,7 @@ public struct MotionKeycapStyle: ButtonStyle {
                                     )
                                 )
 
-                            // Inner specular top lip & recessed bottom shade (FactMachine Plastic3D recipe)
+                            // Inner specular top lip & recessed bottom shade
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .strokeBorder(
                                     LinearGradient(
@@ -317,11 +393,10 @@ public struct MotionKeycapStyle: ButtonStyle {
     }
 }
 
-// MARK: - FactMachine AnimatedSkiaCheck Path + Recessed Duration Status Capsule
+// MARK: - Animated Checkmark Path + Recessed Duration Status Capsule
 
-/// Exact normalized check path from Matt's FactMachine `AnimatedSkiaCheck.tsx`:
-/// `M 0.16 0.50 L 0.40 0.72 L 0.84 0.28`
-public struct FactMachineCheckShape: Shape {
+/// Normalized checkmark stroke path (`M 0.16 0.50 L 0.40 0.72 L 0.84 0.28`).
+public struct CheckmarkShape: Shape {
     public init() {}
     public func path(in rect: CGRect) -> Path {
         var p = Path()

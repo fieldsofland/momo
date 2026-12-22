@@ -186,7 +186,7 @@ public enum MacBookFinish: String, Codable, CaseIterable, Sendable, Identifiable
         }
     }
 
-    // MARK: - FactMachine-Inspired Tactile Keycap & Capsule Lighting Tokens
+    // MARK: - Tactile Keycap & Capsule Lighting Tokens
 
     public var keycapFaceTop: Color {
         switch self {

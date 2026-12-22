@@ -157,7 +157,7 @@ public enum UISnapshotHarness {
             configure(state)
 
             let card = state.visibleCardSize
-            let pad: CGFloat = 28
+            let pad: CGFloat = state.phase == .standby ? 28 : 76
             let stageW = card.width + pad * 2
             let stageH = card.height + pad * 2
 
@@ -273,12 +273,12 @@ public enum UISnapshotHarness {
             }
         }
 
-        // 6. Confirmed: Easing Curve (#04) with animated FactMachine checkmark + HugeIcons keycaps
+        // 6. Confirmed: Easing Curve (#04) with animated checkmark + tactile keycaps
         if let take04 = analyzeCapture(id: "mp_dekpba") {
             captureState(
                 filename: "06_confirmed_easing.png",
                 title: "Review: Easing Curve (#04)",
-                subtitle: "Recessed ms capsule + FactMachine check morph + tactile macOS keycaps"
+                subtitle: "Recessed ms capsule + animated check morph + tactile macOS keycaps"
             ) { state in
                 state.phase = .confirmed
                 state.didAutoPaste = true

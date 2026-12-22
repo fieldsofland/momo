@@ -69,7 +69,7 @@ struct SettingsView: View {
                 row("Permissions") {
                     if state.isAccessibilityGranted {
                         HStack(spacing: 5) {
-                            FactMachineCheckShape()
+                            CheckmarkShape()
                                 .stroke(finish.checkInk, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                                 .frame(width: 12, height: 12)
                             Text("Accessibility Ready")

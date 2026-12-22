@@ -59,6 +59,17 @@ public struct HUDRootView: View {
             }
             .frame(width: cardSize.width, height: cardSize.height)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background {
+                if shadowInset > 0 {
+                    SoftCardShadow(
+                        cardSize: cardSize,
+                        cornerRadius: cornerRadius,
+                        spread: state.phase == .standby ? 19 : 54,
+                        yOffset: state.phase == .standby ? 3 : 12,
+                        opacity: state.phase == .standby ? 0.34 : 0.48
+                    )
+                }
+            }
             .onHover { hovering in
                 if state.phase == .standby {
                     state.isHoveringPill = hovering
@@ -66,12 +77,6 @@ public struct HUDRootView: View {
                     state.isHoveringPill = false
                 }
             }
-            .shadow(
-                color: Color.black.opacity(state.phase == .standby ? 0.30 : 0.44),
-                radius: state.phase == .standby ? 10 : 22,
-                x: 0,
-                y: state.phase == .standby ? 4 : 11
-            )
             .padding(shadowInset)
             .animation(MotionCurves.morphSpring, value: state.phase)
             .animation(MotionCurves.hoverSpring, value: state.isHoveringPill)
@@ -120,7 +125,7 @@ public struct HUDRootView: View {
         }
     }
 
-    // MARK: - 2. Pure MacBook Trackpad Surface + FactMachine Controls
+    // MARK: - 2. Pure MacBook Trackpad Surface + Controls
 
     private func trackpadCaptureContent(finish: MacBookFinish) -> some View {
         ZStack {
@@ -542,6 +547,84 @@ public struct HUDRootView: View {
     }
 }
 
+/// True Gaussian multi-layer shadow drawn inside an expanded SwiftUI Canvas so CoreAnimation's
+/// `CALayer.shadowRadius` blur bounding box can never clip the outer tail into a hard rectangle,
+/// while staying completely smooth (zero ring banding) on both light and dark wallpapers.
+private struct SoftCardShadow: View, Animatable {
+    var cardSize: CGSize
+    var cornerRadius: CGFloat
+    var spread: CGFloat
+    var yOffset: CGFloat
+    var opacity: Double
+
+    nonisolated var animatableData: AnimatablePair<
+        AnimatablePair<CGFloat, CGFloat>,
+        AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, Double>>
+    > {
+        get {
+            AnimatablePair(
+                AnimatablePair(cardSize.width, cardSize.height),
+                AnimatablePair(AnimatablePair(cornerRadius, spread), AnimatablePair(yOffset, opacity))
+            )
+        }
+        set {
+            cardSize = CGSize(width: newValue.first.first, height: newValue.first.second)
+            cornerRadius = newValue.second.first.first
+            spread = newValue.second.first.second
+            yOffset = newValue.second.second.first
+            opacity = newValue.second.second.second
+        }
+    }
+
+    var body: some View {
+        // Gaussian blur reaches ~0 within 3*sigma, so sizing sigma = spread / 3.0 guarantees
+        // the shadow tail reaches 0 well inside the padded Canvas without clipping.
+        let ambientSigma = max(2.0, spread / 3.0)
+        let contactSigma = max(1.0, spread * 0.085)
+        let padX = ceil(spread) + 4
+        let padTop = ceil(spread) + 4
+        let padBottom = ceil(spread + max(0, yOffset)) + 4
+        let totalW = cardSize.width + padX * 2
+        let totalH = cardSize.height + padTop + padBottom
+
+        Canvas { ctx, _ in
+            // 1. Broad ambient diffused shadow
+            let ambientRect = CGRect(
+                x: padX,
+                y: padTop + yOffset,
+                width: cardSize.width,
+                height: cardSize.height
+            )
+            ctx.drawLayer { layer in
+                layer.addFilter(.blur(radius: ambientSigma))
+                layer.fill(
+                    Path(roundedRect: ambientRect, cornerRadius: cornerRadius, style: .continuous),
+                    with: .color(Color.black.opacity(opacity * 0.72))
+                )
+            }
+
+            // 2. Tight grounding contact shadow right under the aluminum shell
+            let contactY = max(1.0, yOffset * 0.28)
+            let contactRect = CGRect(
+                x: padX,
+                y: padTop + contactY,
+                width: cardSize.width,
+                height: cardSize.height
+            )
+            ctx.drawLayer { layer in
+                layer.addFilter(.blur(radius: contactSigma))
+                layer.fill(
+                    Path(roundedRect: contactRect, cornerRadius: cornerRadius, style: .continuous),
+                    with: .color(Color.black.opacity(opacity * 0.42))
+                )
+            }
+        }
+        .frame(width: totalW, height: totalH)
+        .offset(y: (padBottom - padTop) * 0.5)
+        .allowsHitTesting(false)
+    }
+}
+
 /// Cached normalized curve glyph path so drawer hover & scroll never re-evaluate CurveMath.
 @MainActor
 private enum MiniCurveGlyphCache {
@@ -596,20 +679,39 @@ private enum MiniCurveGlyphCache {
         }
 
         var p = Path()
-        let steps = 20
-        for i in 0...steps {
-            let t = Double(i) / Double(steps)
-            let val: Double
-            if preset.model == .spring, let s = preset.spring {
-                val = CurveMath.evalSpring(tSec: t * (preset.previewDurationMs / 1000.0), mass: s.mass, stiffness: s.stiffness, damping: s.damping, initialVelocity: s.initialVelocity)
-            } else if let b = preset.bezier {
-                val = CurveMath.evalCubicBezier(x: t, x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2)
-            } else {
-                val = t
+        if preset.model != .spring, let b = preset.bezier,
+           b.x1.isFinite && b.x2.isFinite && b.y1.isFinite && b.y2.isFinite,
+           b.x1 >= 0 && b.x1 <= 1 && b.x2 >= 0 && b.x2 <= 1,
+           b.y1 >= -0.1 && b.y1 <= 1.2 && b.y2 >= -0.1 && b.y2 <= 1.2 {
+            // Native CoreGraphics cubic Bezier: infinite mathematical smoothness at any zoom.
+            func pt(_ u: Double, _ v: Double) -> CGPoint {
+                CGPoint(
+                    x: CGFloat(u) * size.width,
+                    y: size.height - CGFloat(v / 1.25) * size.height
+                )
             }
-            let x = CGFloat(t) * size.width
-            let y = size.height - CGFloat(max(-0.1, min(1.2, val)) / 1.25) * size.height
-            if i == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
+            p.move(to: pt(0, 0))
+            p.addCurve(
+                to: pt(1, 1),
+                control1: pt(b.x1, b.y1),
+                control2: pt(b.x2, b.y2)
+            )
+        } else {
+            let steps = 128
+            for i in 0...steps {
+                let t = Double(i) / Double(steps)
+                let val: Double
+                if preset.model == .spring, let s = preset.spring {
+                    val = CurveMath.evalSpring(tSec: t * (preset.previewDurationMs / 1000.0), mass: s.mass, stiffness: s.stiffness, damping: s.damping, initialVelocity: s.initialVelocity)
+                } else if let b = preset.bezier {
+                    val = CurveMath.evalCubicBezier(x: t, x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2)
+                } else {
+                    val = t
+                }
+                let x = CGFloat(t) * size.width
+                let y = size.height - CGFloat(max(-0.1, min(1.2, val)) / 1.25) * size.height
+                if i == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
+            }
         }
         if cache.count > 256 { cache.removeAll(keepingCapacity: true) }
         cache[key] = p

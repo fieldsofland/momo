@@ -48,7 +48,7 @@ struct AnimatedClipboardCheckView: View {
                          with: .color(.black.opacity(0.65)))
 
             let drawn = MotionCurves.clipboardEase((progress - 0.30) * MotionCurves.clipboardDuration / 0.20)
-            let check = FactMachineCheckShape().path(in: CGRect(x: 3.5, y: 5.5, width: 10, height: 10))
+            let check = CheckmarkShape().path(in: CGRect(x: 3.5, y: 5.5, width: 10, height: 10))
             context.stroke(check.trimmedPath(from: 0, to: drawn), with: .color(ink),
                            style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
 

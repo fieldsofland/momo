@@ -292,7 +292,24 @@ func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext?, time
     }
 
     controller.show()
-    withExtendedLifetime((appDelegate, instanceLock)) {
+
+    // Ensure SIGTERM/SIGINT (e.g. during upgrade or launchctl bootout) cleanly runs controller.close()
+    // so pointer lock, Carbon hotkey, and event tap are released deterministically before exit.
+    signal(SIGTERM, SIG_IGN)
+    signal(SIGINT, SIG_IGN)
+    let makeTermSource: (Int32) -> DispatchSourceSignal = { sig in
+        let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+        src.setEventHandler {
+            controller.close()
+            stopAppSynchronously(app)
+        }
+        src.resume()
+        return src
+    }
+    let sigtermSource = makeTermSource(SIGTERM)
+    let sigintSource = makeTermSource(SIGINT)
+
+    withExtendedLifetime((appDelegate, instanceLock, sigtermSource, sigintSource)) {
         app.run()
     }
 
@@ -345,6 +362,19 @@ func runMCPMode(executableURL: URL) {
 
         try process.run()
 
+        // Bound abandoned interactive captures (180s) so a forgotten HUD can never stall the MCP connection forever.
+        let timedOutBox = DataBox()
+        let watchdog = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        watchdog.schedule(deadline: .now() + .seconds(180))
+        watchdog.setEventHandler {
+            if process.isRunning {
+                timedOutBox.data = Data([1])
+                process.terminate()
+            }
+        }
+        watchdog.resume()
+        defer { watchdog.cancel() }
+
         // Drain stderr concurrently so a verbose child can never fill the 64KB pipe buffer and deadlock.
         let stderrBox = DataBox()
         let stderrGroup = DispatchGroup()
@@ -357,6 +387,10 @@ func runMCPMode(executableURL: URL) {
         let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
         stderrGroup.wait()
         process.waitUntilExit()
+
+        if !timedOutBox.data.isEmpty {
+            throw CLIError.subprocessFailed("Motion capture timed out after 180 seconds")
+        }
 
         guard process.terminationStatus == 0 else {
             let errText = String(data: stderrBox.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

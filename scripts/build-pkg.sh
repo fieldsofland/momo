@@ -442,7 +442,11 @@ fi
 PLIST_PATH="/Library/LaunchAgents/com.fieldsofland.momo.plist"
 if [[ -f "$PLIST_PATH" ]]; then
   launchctl bootout "gui/${CONSOLE_UID}/com.fieldsofland.momo" >/dev/null 2>&1 || true
-  launchctl enable "gui/${CONSOLE_UID}/com.fieldsofland.momo" >/dev/null 2>&1 || true
+  # Preserve user preference if Momo Login Item was explicitly disabled in System Settings
+  DISABLED_STATE="$(launchctl print-disabled "gui/${CONSOLE_UID}" 2>/dev/null | grep '"com.fieldsofland.momo"' || true)"
+  if [[ "$DISABLED_STATE" == *"=> disabled"* || "$DISABLED_STATE" == *"=> true"* ]]; then
+    exit 0
+  fi
   for _ in 1 2 3 4 5; do
     if launchctl bootstrap "gui/${CONSOLE_UID}" "$PLIST_PATH" >/dev/null 2>&1; then
       break

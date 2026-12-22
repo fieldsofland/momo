@@ -153,12 +153,18 @@ while IFS= read -r line; do
     continue
   fi
   case "$exe" in
-    /Applications/Momo.app/Contents/MacOS/momo|/usr/local/bin/momo|*/.build/release/momo|*/.build/debug/momo) ;;
+    /Applications/Momo.app/Contents/MacOS/momo|/usr/local/bin/momo|*/.local/bin/momo|*/.build/release/momo|*/.build/debug/momo) ;;
     *) continue ;;
   esac
-  if [[ "$rest" =~ [[:space:]](mcp|harness|list|show|import|snapshot-ui|collect|record)([[:space:]]|$) ]]; then
-    continue
+  args_after_exe=""
+  if [[ "$rest" == *" "* ]]; then
+    args_after_exe="${rest#* }"
+    args_after_exe="${args_after_exe#"${args_after_exe%%[![:space:]]*}"}"
   fi
+  subcmd="${args_after_exe%% *}"
+  case "$subcmd" in
+    mcp|harness|list|show|import|snapshot-ui|collect|record) continue ;;
+  esac
   kill "$pid" >/dev/null 2>&1 || true
 done < <(ps -axo pid=,args= 2>/dev/null | sed -e 's/^[[:space:]]*//' || true)
 
@@ -189,7 +195,18 @@ xattr -dr com.apple.quarantine "$APP_DEST" >/dev/null 2>&1 || true
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_DEST" >/dev/null 2>&1 || true
 
 mkdir -p "$CLI_DIR"
-ln -sf "${APP_DEST}/Contents/MacOS/momo" "$CLI_DEST"
+if [[ -L "$CLI_DEST" ]]; then
+  existing_cli_target="$(readlink "$CLI_DEST" 2>/dev/null || true)"
+  if [[ "$existing_cli_target" == "${APP_DEST}/Contents/MacOS/momo" ]]; then
+    ln -sfn "${APP_DEST}/Contents/MacOS/momo" "$CLI_DEST"
+  else
+    echo "Warning: leaving existing symlink ${CLI_DEST} -> ${existing_cli_target} untouched." >&2
+  fi
+elif [[ ! -e "$CLI_DEST" ]]; then
+  ln -s "${APP_DEST}/Contents/MacOS/momo" "$CLI_DEST"
+else
+  echo "Warning: leaving existing non-Momo file at ${CLI_DEST} untouched." >&2
+fi
 
 mkdir -p "$LOG_DIR"
 
@@ -232,23 +249,23 @@ fi
 
 if [[ "$NO_LAUNCH" -eq 0 ]]; then
   : > "$LOG_PATH"
-  if [[ -f "/Library/LaunchAgents/${BUNDLE_ID}.plist" ]]; then
-  echo "Note: /Library/LaunchAgents/${BUNDLE_ID}.plist is present from a .pkg install; remove it with sudo rm if you want only the per-user LaunchAgent." >&2
-fi
-
-if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
-    echo "Starting Momo via LaunchAgent..."
-    launchctl enable "gui/${UID_NUM}/${BUNDLE_ID}" >/dev/null 2>&1 || true
-    BOOTSTRAPPED=0
-    for _ in 1 2 3 4 5; do
-      if launchctl bootstrap "gui/${UID_NUM}" "$LAUNCH_AGENT_PLIST" >/dev/null 2>&1; then
-        BOOTSTRAPPED=1
-        break
+  if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
+    DISABLED_STATE="$(launchctl print-disabled "gui/${UID_NUM}" 2>/dev/null | grep "\"${BUNDLE_ID}\"" || true)"
+    if [[ "$DISABLED_STATE" == *"=> disabled"* || "$DISABLED_STATE" == *"=> true"* ]]; then
+      echo "LaunchAgent ${BUNDLE_ID} is disabled in System Settings; leaving it disabled."
+    else
+      echo "Starting Momo via LaunchAgent..."
+      BOOTSTRAPPED=0
+      for _ in 1 2 3 4 5; do
+        if launchctl bootstrap "gui/${UID_NUM}" "$LAUNCH_AGENT_PLIST" >/dev/null 2>&1; then
+          BOOTSTRAPPED=1
+          break
+        fi
+        sleep 0.3
+      done
+      if [[ "$BOOTSTRAPPED" -eq 0 ]]; then
+        launchctl bootstrap "gui/${UID_NUM}" "$LAUNCH_AGENT_PLIST"
       fi
-      sleep 0.3
-    done
-    if [[ "$BOOTSTRAPPED" -eq 0 ]]; then
-      launchctl bootstrap "gui/${UID_NUM}" "$LAUNCH_AGENT_PLIST"
     fi
   else
     echo "Launching ${APP_DEST}..."
@@ -260,10 +277,6 @@ echo ""
 echo "Installed:"
 echo "  App:          ${APP_DEST}"
 echo "  CLI:          ${CLI_DEST} -> ${APP_DEST}/Contents/MacOS/momo"
-if [[ -f "/Library/LaunchAgents/${BUNDLE_ID}.plist" ]]; then
-  echo "Note: /Library/LaunchAgents/${BUNDLE_ID}.plist is present from a .pkg install; remove it with sudo rm if you want only the per-user LaunchAgent." >&2
-fi
-
 if [[ "$NO_LOGIN_ITEM" -eq 0 ]]; then
   echo "  LaunchAgent:  ${LAUNCH_AGENT_PLIST}"
   echo "  Log:          ${LOG_PATH}"

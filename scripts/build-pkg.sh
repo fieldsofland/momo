@@ -93,7 +93,14 @@ fi
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 WORK_DIR="$(mktemp -d /tmp/momo-pkg-build.XXXXXX)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+PKG_STAGING=""
+cleanup_pkg_build() {
+  rm -rf "$WORK_DIR"
+  if [[ -n "$PKG_STAGING" && -f "$PKG_STAGING" ]]; then
+    rm -f "$PKG_STAGING"
+  fi
+}
+trap cleanup_pkg_build EXIT
 
 # Resolve release binary from a dedicated scratch build so `swift test` never mutates it
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
@@ -248,54 +255,18 @@ cat > "${APP_SCRIPTS}/preinstall" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 
-# Only stop running HUD processes when installing to the live boot volume
+# Only stop the active LaunchAgent when installing to the live boot volume.
+# Any separately launched Momo.app instance is handled by Installer via distribution.xml <must-close>.
 if [[ "${3:-/}" != "/" ]]; then
   exit 0
 fi
 
-# Boot out any active console user LaunchAgent first so launchd does not respawn during upgrade
 CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
 if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" && "$CONSOLE_USER" != "_mbsetupuser" ]]; then
   CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
   if [[ -n "$CONSOLE_UID" ]]; then
     launchctl bootout "gui/${CONSOLE_UID}/com.fieldsofland.momo" >/dev/null 2>&1 || true
   fi
-fi
-
-# Gracefully terminate only anchored Momo HUD binaries (never unrelated processes or CLI/MCP runs)
-STOPPED_PIDS=()
-while IFS= read -r line; do
-  [[ -z "$line" ]] && continue
-  pid="${line%% *}"
-  rest="${line#* }"
-  exe="${rest%% *}"
-  if [[ "$pid" == "$$" || "$pid" == "$PPID" ]]; then
-    continue
-  fi
-  if [[ "$exe" != "/Applications/Momo.app/Contents/MacOS/momo" && "$exe" != "/usr/local/bin/momo" ]]; then
-    continue
-  fi
-  if [[ "$rest" =~ [[:space:]](mcp|harness|list|show|import|snapshot-ui|collect|record)([[:space:]]|$) ]]; then
-    continue
-  fi
-  if kill "$pid" >/dev/null 2>&1; then
-    STOPPED_PIDS+=("$pid")
-  fi
-done < <(ps -axo pid=,args= 2>/dev/null | sed -e 's/^[[:space:]]*//' || true)
-
-# Wait up to 2 seconds for matched HUD processes to exit cleanly
-if [[ "${#STOPPED_PIDS[@]}" -gt 0 ]]; then
-  for _ in 1 2 3 4 5 6 7 8; do
-    still_alive=0
-    for pid in "${STOPPED_PIDS[@]}"; do
-      if kill -0 "$pid" >/dev/null 2>&1; then
-        still_alive=1
-        break
-      fi
-    done
-    [[ "$still_alive" -eq 0 ]] && break
-    sleep 0.25
-  done
 fi
 
 exit 0
@@ -310,15 +281,31 @@ TARGET_ROOT="${3:-/}"
 APP_PATH="${TARGET_ROOT%/}/Applications/Momo.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-if [[ "$TARGET_ROOT" == "/" && -d "$APP_PATH" && -x "$LSREGISTER" ]]; then
-  CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
-  if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" && "$CONSOLE_USER" != "_mbsetupuser" ]]; then
-    CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
-    if [[ -n "$CONSOLE_UID" ]]; then
-      launchctl asuser "$CONSOLE_UID" "$LSREGISTER" -f "$APP_PATH" >/dev/null 2>&1 || true
+if [[ "$TARGET_ROOT" != "/" || ! -d "$APP_PATH" ]]; then
+  exit 0
+fi
+
+CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
+if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" && "$CONSOLE_USER" != "_mbsetupuser" ]]; then
+  CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
+  if [[ -n "$CONSOLE_UID" ]]; then
+    if [[ -x "$LSREGISTER" ]]; then
+      launchctl asuser "$CONSOLE_UID" sudo -u "$CONSOLE_USER" "$LSREGISTER" -f "$APP_PATH" >/dev/null 2>&1 || true
     fi
-  else
-    "$LSREGISTER" -f "$APP_PATH" >/dev/null 2>&1 || true
+    # If an enabled LaunchAgent already exists from a prior install (e.g., app-only upgrade where
+    # the user deselected MomoLoginItem.pkg), restore it cleanly without re-enabling disabled agents.
+    PLIST_PATH="/Library/LaunchAgents/com.fieldsofland.momo.plist"
+    if [[ -f "$PLIST_PATH" ]]; then
+      DISABLED_STATE="$(launchctl print-disabled "gui/${CONSOLE_UID}" 2>/dev/null | grep '"com.fieldsofland.momo"' || true)"
+      if [[ "$DISABLED_STATE" != *"=> disabled"* && "$DISABLED_STATE" != *"=> true"* ]]; then
+        for _ in 1 2 3 4 5; do
+          if launchctl bootstrap "gui/${CONSOLE_UID}" "$PLIST_PATH" >/dev/null 2>&1; then
+            break
+          fi
+          sleep 0.3
+        done
+      fi
+    fi
   fi
 fi
 
@@ -433,10 +420,19 @@ if [[ -z "$CONSOLE_UID" ]]; then
   exit 0
 fi
 
-# Migrate any legacy per-user LaunchAgent from source installs so launchd never sees duplicate labels
-USER_HOME="$(dscl . -read "/Users/${CONSOLE_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
-if [[ -n "$USER_HOME" && -f "${USER_HOME}/Library/LaunchAgents/com.fieldsofland.momo.plist" ]]; then
-  rm -f "${USER_HOME}/Library/LaunchAgents/com.fieldsofland.momo.plist" || true
+# Migrate any legacy per-user LaunchAgent from source installs under the console user's own UID/GID
+# (never unlink inside user-controlled paths as root) so launchd never sees duplicate labels.
+USER_HOME="$(dscl . -read "/Users/${CONSOLE_USER}" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p' || true)"
+if [[ -n "$USER_HOME" ]]; then
+  sudo -u "$CONSOLE_USER" /bin/bash -c '
+    home="$1"
+    lib="${home}/Library"
+    agents="${lib}/LaunchAgents"
+    legacy="${agents}/com.fieldsofland.momo.plist"
+    if [[ ! -L "$home" && ! -L "$lib" && ! -L "$agents" && -f "$legacy" && ! -L "$legacy" ]]; then
+      rm -f "$legacy"
+    fi
+  ' -- "$USER_HOME" >/dev/null 2>&1 || true
 fi
 
 PLIST_PATH="/Library/LaunchAgents/com.fieldsofland.momo.plist"
@@ -447,12 +443,18 @@ if [[ -f "$PLIST_PATH" ]]; then
   if [[ "$DISABLED_STATE" == *"=> disabled"* || "$DISABLED_STATE" == *"=> true"* ]]; then
     exit 0
   fi
+  BOOTSTRAPPED=0
+  LAST_ERR=""
   for _ in 1 2 3 4 5; do
-    if launchctl bootstrap "gui/${CONSOLE_UID}" "$PLIST_PATH" >/dev/null 2>&1; then
+    if LAST_ERR="$(launchctl bootstrap "gui/${CONSOLE_UID}" "$PLIST_PATH" 2>&1)"; then
+      BOOTSTRAPPED=1
       break
     fi
     sleep 0.3
   done
+  if [[ "$BOOTSTRAPPED" -eq 0 ]]; then
+    echo "Momo Login Item postinstall: failed to bootstrap ${PLIST_PATH} for gui/${CONSOLE_UID}: ${LAST_ERR}" >&2
+  fi
 fi
 
 exit 0
@@ -561,6 +563,11 @@ cat > "${DIST_XML}" <<EOF
   <choice id="choice.launchagent" title="Start Momo at Login" description="Starts Momo automatically in corner standby mode when you log in." start_selected="true">
     <pkg-ref id="${BUNDLE_ID}.launchagent"/>
   </choice>
+  <pkg-ref id="${BUNDLE_ID}.app">
+    <must-close>
+      <app id="${BUNDLE_ID}"/>
+    </must-close>
+  </pkg-ref>
   <pkg-ref id="${BUNDLE_ID}.app" version="${APP_VERSION}" onConclusion="none">MomoApp.pkg</pkg-ref>
   <pkg-ref id="${BUNDLE_ID}.cli" version="${APP_VERSION}" onConclusion="none">MomoCLI.pkg</pkg-ref>
   <pkg-ref id="${BUNDLE_ID}.launchagent" version="${APP_VERSION}" onConclusion="none">MomoLoginItem.pkg</pkg-ref>
@@ -568,11 +575,15 @@ cat > "${DIST_XML}" <<EOF
 EOF
 
 if [[ "$UNSIGNED" -eq 1 ]]; then
-  PKG_OUT="${OUT_DIR}/Momo-${APP_VERSION}-${ARCH_LABEL}-unsigned.pkg"
+  FINAL_NAME="Momo-${APP_VERSION}-${ARCH_LABEL}-unsigned.pkg"
+elif [[ "$SKIP_NOTARIZE" -eq 1 ]]; then
+  FINAL_NAME="Momo-${APP_VERSION}-${ARCH_LABEL}-unnotarized.pkg"
 else
-  PKG_OUT="${OUT_DIR}/Momo-${APP_VERSION}-${ARCH_LABEL}.pkg"
+  FINAL_NAME="Momo-${APP_VERSION}-${ARCH_LABEL}.pkg"
 fi
-rm -f "$PKG_OUT"
+PKG_OUT="${OUT_DIR}/${FINAL_NAME}"
+PKG_STAGING="${OUT_DIR}/.${FINAL_NAME}.staging.$$"
+rm -f "$PKG_STAGING"
 
 if [[ "$UNSIGNED" -eq 0 ]]; then
   echo "Building and signing installer package with: ${INSTALLER_SIGN_IDENTITY}"
@@ -582,17 +593,17 @@ if [[ "$UNSIGNED" -eq 0 ]]; then
     --resources "$RESOURCES_DIR" \
     --sign "$INSTALLER_SIGN_IDENTITY" \
     --timestamp \
-    "$PKG_OUT"
+    "$PKG_STAGING"
   echo ""
   echo "Verifying installer signature:"
-  pkgutil --check-signature "$PKG_OUT"
+  pkgutil --check-signature "$PKG_STAGING"
 else
   echo "Warning: building unsigned installer package (--unsigned)." >&2
   productbuild \
     --distribution "$DIST_XML" \
     --package-path "$PKG_COMPONENTS" \
     --resources "$RESOURCES_DIR" \
-    "$PKG_OUT"
+    "$PKG_STAGING"
 fi
 
 NOTARIZED_STATUS="No (--skip-notarize)"
@@ -601,16 +612,19 @@ if [[ "$UNSIGNED" -eq 1 ]]; then
 elif [[ "$SKIP_NOTARIZE" -eq 0 ]]; then
   echo ""
   echo "Submitting package to Apple notary service (profile: ${NOTARY_PROFILE})..."
-  xcrun notarytool submit "$PKG_OUT" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun notarytool submit "$PKG_STAGING" --keychain-profile "$NOTARY_PROFILE" --wait
   echo "Stapling notarization ticket..."
-  xcrun stapler staple "$PKG_OUT"
-  xcrun stapler validate "$PKG_OUT"
-  spctl -a -vv -t install "$PKG_OUT"
+  xcrun stapler staple "$PKG_STAGING"
+  xcrun stapler validate "$PKG_STAGING"
+  spctl -a -vv -t install "$PKG_STAGING"
   NOTARIZED_STATUS="Yes (stapled and Gatekeeper accepted)"
 else
   echo ""
   echo "Warning: package is signed but NOT notarized (--skip-notarize). Gatekeeper will block quarantined downloads until notarized and stapled." >&2
 fi
+
+mv -f "$PKG_STAGING" "$PKG_OUT"
+PKG_STAGING=""
 
 SHA256="$(shasum -a 256 "$PKG_OUT" | awk '{print $1}')"
 SIZE_BYTES="$(stat -f '%z' "$PKG_OUT")"

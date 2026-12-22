@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import MachO
+import os
 import MomoCore
 
 enum OutputFormat: String, CaseIterable {
@@ -223,23 +224,39 @@ private final class MomoAppDelegate: NSObject, NSApplicationDelegate {
 /// Non-blocking per-user single-instance file lock so starting `momo` while the Login Item
 /// HUD is already active exits cleanly instead of spawning a duplicate corner pill.
 private final class SingleInstanceLock {
+    enum AcquisitionResult {
+        case acquired(SingleInstanceLock)
+        case alreadyRunning
+        case failed(String)
+    }
+
     private let fd: Int32
 
     private init(fd: Int32) {
         self.fd = fd
     }
 
-    static func acquireHUDLock() -> SingleInstanceLock? {
+    static func acquireHUDLock() -> AcquisitionResult {
         let dir = MomoPaths.momoDirectory
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let lockPath = dir.appendingPathComponent(".hud.lock").path
-        let fd = open(lockPath, O_CREAT | O_RDWR, 0o600)
-        guard fd >= 0 else { return nil }
-        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            close(fd)
-            return nil
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            return .failed("Could not create \(dir.path): \(error.localizedDescription)")
         }
-        return SingleInstanceLock(fd: fd)
+        let lockPath = dir.appendingPathComponent(".hud.lock").path
+        let fd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            return .failed("Could not open \(lockPath): \(String(cString: strerror(errno)))")
+        }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            let err = errno
+            close(fd)
+            if err == EWOULDBLOCK || err == EAGAIN {
+                return .alreadyRunning
+            }
+            return .failed("Could not lock \(lockPath): \(String(cString: strerror(err)))")
+        }
+        return .acquired(SingleInstanceLock(fd: fd))
     }
 
     deinit {
@@ -252,11 +269,16 @@ private final class SingleInstanceLock {
 func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext?, timeScale: Double, format: OutputFormat) -> Int32 {
     var instanceLock: SingleInstanceLock? = nil
     if !oneShot {
-        guard let acquired = SingleInstanceLock.acquireHUDLock() else {
+        switch SingleInstanceLock.acquireHUDLock() {
+        case .acquired(let acquired):
+            instanceLock = acquired
+        case .alreadyRunning:
             writeStderr("Momo HUD is already running.\n")
             return 0
+        case .failed(let message):
+            writeStderr("Error: \(message)\n")
+            return 1
         }
-        instanceLock = acquired
     }
 
     let app = NSApplication.shared
@@ -293,15 +315,16 @@ func runHUDApp(oneShot: Bool, startInStandby: Bool, context: StageContext?, time
 
     controller.show()
 
-    // Ensure SIGTERM/SIGINT (e.g. during upgrade or launchctl bootout) cleanly runs controller.close()
-    // so pointer lock, Carbon hotkey, and event tap are released deterministically before exit.
+    // Ensure SIGTERM/SIGINT (e.g. during upgrade, Ctrl+C, or launchctl bootout) cleanly runs
+    // controller.close() even if a modal NSOpenPanel is open, then exits immediately with the
+    // standard signal exit code (128 + sig) so one-shot callers never misread cancellation as 0.
     signal(SIGTERM, SIG_IGN)
     signal(SIGINT, SIG_IGN)
     let makeTermSource: (Int32) -> DispatchSourceSignal = { sig in
         let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
         src.setEventHandler {
             controller.close()
-            stopAppSynchronously(app)
+            exit(128 + sig)
         }
         src.resume()
         return src
@@ -352,7 +375,7 @@ func runMCPMode(executableURL: URL) {
             "record",
             "--context", context.rawValue,
             "--format", "json",
-            "--time-scale", String(format: "%.3f", timeScale)
+            "--time-scale", String(timeScale)
         ]
 
         let stdoutPipe = Pipe()
@@ -361,15 +384,22 @@ func runMCPMode(executableURL: URL) {
         process.standardError = stderrPipe
 
         try process.run()
+        let childPID = process.processIdentifier
 
-        // Bound abandoned interactive captures (180s) so a forgotten HUD can never stall the MCP connection forever.
-        let timedOutBox = DataBox()
-        let watchdog = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        // Synchronized 180s watchdog: send SIGTERM first, then escalate to SIGKILL after 2s if still running
+        // so a wedged child main queue can never stall the MCP server indefinitely.
+        let timedOutLock = OSAllocatedUnfairLock(initialState: false)
+        let watchdogQueue = DispatchQueue(label: "com.fieldsofland.momo.mcp.watchdog", qos: .utility)
+        let watchdog = DispatchSource.makeTimerSource(queue: watchdogQueue)
         watchdog.schedule(deadline: .now() + .seconds(180))
         watchdog.setEventHandler {
-            if process.isRunning {
-                timedOutBox.data = Data([1])
-                process.terminate()
+            guard process.isRunning else { return }
+            timedOutLock.withLock { $0 = true }
+            process.terminate()
+            watchdogQueue.asyncAfter(deadline: .now() + .seconds(2)) {
+                if process.isRunning && childPID > 0 {
+                    kill(childPID, SIGKILL)
+                }
             }
         }
         watchdog.resume()
@@ -387,8 +417,9 @@ func runMCPMode(executableURL: URL) {
         let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
         stderrGroup.wait()
         process.waitUntilExit()
+        watchdog.cancel()
 
-        if !timedOutBox.data.isEmpty {
+        if timedOutLock.withLock({ $0 }) {
             throw CLIError.subprocessFailed("Motion capture timed out after 180 seconds")
         }
 

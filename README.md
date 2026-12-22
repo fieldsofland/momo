@@ -27,11 +27,11 @@ Download `Momo-0.2.0-arm64.pkg` from the [GitHub Releases](https://github.com/fi
 # Signed and notarized release package (requires a stored notarytool keychain profile)
 ./scripts/build-pkg.sh --notary-profile <keychain-profile>
 
-# Locally signed package without cloud notarization
+# Locally signed unnotarized package (outputs dist/Momo-0.2.0-arm64-unnotarized.pkg)
 ./scripts/build-pkg.sh --skip-notarize
 ```
 
-`scripts/build-pkg.sh` builds a clean release binary, strips local debug paths, signs `Momo.app` with hardened runtime, and outputs `dist/Momo-0.2.0-arm64.pkg` installing `/Applications/Momo.app`, an optional `/usr/local/bin/momo` CLI symlink, and an optional Start at Login LaunchAgent.
+`scripts/build-pkg.sh` builds a clean release binary, strips local debug paths, signs `Momo.app` with hardened runtime, and outputs `dist/Momo-0.2.0-arm64.pkg` (when notarized) installing `/Applications/Momo.app`, an optional `/usr/local/bin/momo` CLI symlink, and an optional Start at Login LaunchAgent.
 
 ### Install Signed App Bundle From Source
 
@@ -112,8 +112,14 @@ To completely remove Momo installed via the `.pkg` installer or `scripts/install
 
 ```bash
 launchctl bootout "gui/$(id -u)/com.fieldsofland.momo" 2>/dev/null || true
-sudo rm -rf /Applications/Momo.app /Library/LaunchAgents/com.fieldsofland.momo.plist /usr/local/bin/momo
-rm -f ~/Library/LaunchAgents/com.fieldsofland.momo.plist ~/.local/bin/momo
+sudo rm -rf /Applications/Momo.app /Library/LaunchAgents/com.fieldsofland.momo.plist
+rm -f ~/Library/LaunchAgents/com.fieldsofland.momo.plist
+if [ "$(readlink /usr/local/bin/momo 2>/dev/null)" = "/Applications/Momo.app/Contents/MacOS/momo" ]; then
+  sudo rm -f /usr/local/bin/momo
+fi
+if [ "$(readlink ~/.local/bin/momo 2>/dev/null)" = "/Applications/Momo.app/Contents/MacOS/momo" ]; then
+  rm -f ~/.local/bin/momo
+fi
 sudo pkgutil --forget com.fieldsofland.momo.app 2>/dev/null || true
 sudo pkgutil --forget com.fieldsofland.momo.cli 2>/dev/null || true
 sudo pkgutil --forget com.fieldsofland.momo.launchagent 2>/dev/null || true

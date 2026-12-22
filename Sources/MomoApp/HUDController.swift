@@ -735,14 +735,17 @@ public final class HUDController: NSObject {
         guard state.phase == .menu, let panel else {
             return false
         }
-        let visibleLocal = state.anchor.visibleRectInPanel(
-            cardSize: state.visibleCardSize,
-            panelSize: panelSize,
-            shadowInset: shadowInset
-        )
-        let visibleScreen = panel.convertToScreen(visibleLocal).insetBy(dx: -4, dy: -4)
-        guard visibleScreen.contains(NSEvent.mouseLocation) else {
-            return false
+        // Keep routing active horizontal swipes through .ended/.cancelled even if the pointer drifts outside the card.
+        if swipeAxis != .horizontal {
+            let visibleLocal = state.anchor.visibleRectInPanel(
+                cardSize: state.visibleCardSize,
+                panelSize: panelSize,
+                shadowInset: shadowInset
+            )
+            let visibleScreen = panel.convertToScreen(visibleLocal).insetBy(dx: -4, dy: -4)
+            guard visibleScreen.contains(NSEvent.mouseLocation) else {
+                return false
+            }
         }
         state.touchMenuActivity()
 

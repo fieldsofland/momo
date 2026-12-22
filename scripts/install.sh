@@ -141,7 +141,7 @@ launchctl bootout "gui/${UID_NUM}/${BUNDLE_ID}" >/dev/null 2>&1 || true
 while IFS= read -r pid; do
   [[ -z "$pid" ]] && continue
   cmd="$(ps -p "$pid" -o args= 2>/dev/null || true)"
-  if [[ "$cmd" =~ [[:space:]](mcp|harness|list|show|import|snapshot-ui|collect)([[:space:]]|$) ]]; then
+  if [[ "$cmd" =~ [[:space:]](mcp|harness|list|show|import|snapshot-ui|collect|record)([[:space:]]|$) ]]; then
     continue
   fi
   kill "$pid" >/dev/null 2>&1 || true

@@ -4,6 +4,12 @@ import SwiftUI
 import Combine
 import MomoCore
 
+private extension MotionCurves {
+    static var deaseTimingFunction: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+    }
+}
+
 final class FloatingHUDPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -499,6 +505,9 @@ public final class HUDController: NSObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.state.refreshAccessibilityStatus()
+                if self.state.phase == .armed || self.state.phase == .recording {
+                    self.state.handleEscape()
+                }
                 self.hotkeyGuard.recoverAfterSystemChange(reason: reason)
                 self.state.restartHardwareCaptureIfActive()
             }
@@ -557,7 +566,7 @@ public final class HUDController: NSObject {
                 panel.orderFrontRegardless()
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.14
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    ctx.timingFunction = MotionCurves.deaseTimingFunction
                     panel.animator().alphaValue = 1.0
                 }
             } else {

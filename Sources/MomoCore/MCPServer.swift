@@ -610,9 +610,8 @@ public final class MCPServer: @unchecked Sendable {
     private static func jsonInt(_ value: Any?) -> Int? {
         guard let value, !isJSONBoolean(value) else { return nil }
         if let i = value as? Int { return i }
-        if let d = value as? Double, d.isFinite, d.rounded() == d,
-           d >= Double(Int.min), d <= Double(Int.max) {
-            return Int(d)
+        if let d = value as? Double {
+            return Int(exactly: d)
         }
         return nil
     }

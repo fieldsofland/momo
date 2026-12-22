@@ -62,6 +62,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let pointerOpLock = NSLock()
     private var _onEvent: (@Sendable (TriggerEvent) -> Void)?
     public var onEvent: (@Sendable (TriggerEvent) -> Void)? {
         get {
@@ -102,6 +103,8 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
     private var suppressSystemGestures = false
     private var cursorLocked = false
     private var cursorHidden = false
+    private var nsCursorHiddenOnMain = false
+    private var pointerLockGeneration: UInt64 = 0
     private var lockedCursorLocation: CGPoint? = nil
 
     private var hotkey: HotkeyChoice = HotkeyChoice.loadSaved()
@@ -149,6 +152,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         if enabled {
             lock.lock()
             suppressSystemGestures = true
+            let generation = pointerLockGeneration
             let hasLiveKeyTap = keyEventTap.map { CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) } ?? false
             lock.unlock()
 
@@ -159,71 +163,79 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
                 // Without an active keyboard CGEventTap, register a temporary Carbon Escape hotkey
                 // so Escape can always break out; if that fails, do not engage pointer lock.
                 escapeReachable = runOnMainSyncResult {
-                    self.registerCarbonEscapeHotKeyFallback()
+                    self.lock.lock()
+                    let stillActive = self.suppressSystemGestures && self.pointerLockGeneration == generation
+                    self.lock.unlock()
+                    guard stillActive else { return false }
+                    return self.registerCarbonEscapeHotKeyFallback()
                 }
             }
 
-            var shouldLockNow = false
+            if hasLiveKeyTap {
+                lock.lock()
+                let stillWanted = suppressSystemGestures && pointerLockGeneration == generation
+                lock.unlock()
+                if stillWanted {
+                    installGestureSuppressionTapIfNeeded()
+                    lock.lock()
+                    let stillWantedAfter = suppressSystemGestures && pointerLockGeneration == generation
+                    lock.unlock()
+                    if !stillWantedAfter {
+                        teardownGestureSuppressionTap()
+                    }
+                }
+            }
+
+            guard escapeReachable else { return }
+
+            pointerOpLock.lock()
             lock.lock()
-            if suppressSystemGestures && escapeReachable && !cursorLocked {
+            let shouldLockNow = suppressSystemGestures && pointerLockGeneration == generation && !cursorLocked
+            if shouldLockNow {
                 cursorLocked = true
                 cursorHidden = true
                 lockedCursorLocation = CGEvent(source: nil)?.location
-                shouldLockNow = true
             }
             lock.unlock()
-
-            if hasLiveKeyTap {
-                installGestureSuppressionTapIfNeeded()
-            }
 
             if shouldLockNow {
                 CGAssociateMouseAndMouseCursorPosition(boolean_t(0))
                 CGDisplayHideCursor(CGMainDisplayID())
-                DispatchQueue.main.async {
-                    NSCursor.hide()
+            }
+            pointerOpLock.unlock()
+
+            if shouldLockNow {
+                let hideOnMain: @Sendable () -> Void = { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    let stillLocked = self.cursorHidden && self.pointerLockGeneration == generation
+                    self.lock.unlock()
+                    if stillLocked && !self.nsCursorHiddenOnMain {
+                        NSCursor.hide()
+                        self.nsCursorHiddenOnMain = true
+                    }
+                }
+                if Thread.isMainThread {
+                    hideOnMain()
+                } else {
+                    DispatchQueue.main.async(execute: hideOnMain)
                 }
             }
         } else {
-            var shouldUnlockNow = false
-            var restorePos: CGPoint? = nil
-            var wasHidden = false
-
             lock.lock()
             suppressSystemGestures = false
             isLocked = false
-            if cursorLocked {
-                cursorLocked = false
-                restorePos = lockedCursorLocation
-                lockedCursorLocation = nil
-                shouldUnlockNow = true
-            }
-            if cursorHidden {
-                cursorHidden = false
-                wasHidden = true
-            }
+            pointerLockGeneration &+= 1
             lock.unlock()
 
-            unregisterCarbonEscapeHotKeyAsyncSafe()
-            teardownGestureSuppressionTap()
-
-            if shouldUnlockNow {
-                if let pos = restorePos {
-                    CGWarpMouseCursorPosition(pos)
-                }
-                CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
-            }
-            if wasHidden {
-                CGDisplayShowCursor(CGMainDisplayID())
-                DispatchQueue.main.async {
-                    NSCursor.unhide()
-                }
-            }
+            releasePointerLockImmediately()
         }
     }
 
     private func releasePointerLockImmediately() {
+        pointerOpLock.lock()
         lock.lock()
+        pointerLockGeneration &+= 1
         let wasLocked = cursorLocked
         let wasHidden = cursorHidden
         let restorePos = lockedCursorLocation
@@ -231,9 +243,6 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         cursorHidden = false
         lockedCursorLocation = nil
         lock.unlock()
-
-        unregisterCarbonEscapeHotKeyAsyncSafe()
-        teardownGestureSuppressionTap()
 
         if wasLocked {
             if let pos = restorePos {
@@ -243,9 +252,26 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         }
         if wasHidden {
             CGDisplayShowCursor(CGMainDisplayID())
-            DispatchQueue.main.async {
+        }
+        pointerOpLock.unlock()
+
+        unregisterCarbonEscapeHotKeyAsyncSafe()
+        teardownGestureSuppressionTap()
+
+        let unhideOnMain: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let shouldUnhide = !self.cursorHidden
+            self.lock.unlock()
+            if shouldUnhide && self.nsCursorHiddenOnMain {
                 NSCursor.unhide()
+                self.nsCursorHiddenOnMain = false
             }
+        }
+        if Thread.isMainThread {
+            unhideOnMain()
+        } else {
+            DispatchQueue.main.async(execute: unhideOnMain)
         }
     }
 
@@ -299,10 +325,25 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             teardownKeyEventTap()
             teardownGestureSuppressionTap()
             lock.lock()
-            suppressSystemGestures = false
-            isLocked = false
+            let engaged = suppressSystemGestures || cursorLocked
             lock.unlock()
-            releasePointerLockImmediately()
+            if engaged {
+                let fallbackOK = runOnMainSyncResult {
+                    self.lock.lock()
+                    let stillEngaged = self.suppressSystemGestures || self.cursorLocked
+                    self.lock.unlock()
+                    guard stillEngaged else { return true }
+                    return self.registerCarbonEscapeHotKeyFallback()
+                }
+                if !fallbackOK {
+                    lock.lock()
+                    suppressSystemGestures = false
+                    isLocked = false
+                    pointerLockGeneration &+= 1
+                    lock.unlock()
+                    releasePointerLockImmediately()
+                }
+            }
             tapOK = false
         }
 
@@ -515,7 +556,13 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             unregisterCarbonEscapeHotKey()
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.unregisterCarbonEscapeHotKey()
+                guard let self else { return }
+                self.lock.lock()
+                let stillInactive = !self.suppressSystemGestures && !self.cursorLocked
+                self.lock.unlock()
+                if stillInactive {
+                    self.unregisterCarbonEscapeHotKey()
+                }
             }
         }
     }
@@ -878,7 +925,7 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
             // Escape failsafe
             if keyCode == 53 {
                 lock.lock()
-                let wasActive = suppressSystemGestures || isLocked || pushToTalkActivated
+                let wasActive = suppressSystemGestures || isLocked || pushToTalkActivated || cursorLocked
                 suppressSystemGestures = false
                 isLocked = false
                 resetTriggerStateLocked()
@@ -1199,9 +1246,11 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
 
         let wasLocked = cursorLocked
         let wasHidden = cursorHidden
+        let wasNSCursorHidden = nsCursorHiddenOnMain
         let restorePos = lockedCursorLocation
         cursorLocked = false
         cursorHidden = false
+        nsCursorHiddenOnMain = false
         lockedCursorLocation = nil
         suppressSystemGestures = false
         tapThreadShouldStop = true
@@ -1214,8 +1263,14 @@ public final class HotkeyAndGestureGuard: @unchecked Sendable {
         }
         if wasHidden {
             CGDisplayShowCursor(CGMainDisplayID())
-            DispatchQueue.main.async {
+        }
+        if wasNSCursorHidden {
+            if Thread.isMainThread {
                 NSCursor.unhide()
+            } else {
+                DispatchQueue.main.async {
+                    NSCursor.unhide()
+                }
             }
         }
 

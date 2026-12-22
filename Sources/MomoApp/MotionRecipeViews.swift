@@ -780,10 +780,12 @@ private struct RecipeStageBody: View, Equatable {
     // MARK: - 13. Rolling Number / Tabular Counter
 
     private func numberPreview(elapsedMs: Double) -> some View {
-        let p = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
-        let current = Int(round(24.0 + 104.0 * p))
+        let rawP = itemProgress(index: 0, count: 1, elapsedMs: elapsedMs)
+        let p = rawP.isFinite ? max(-5.0, min(6.0, rawP)) : 0.0
+        let rawValue = 24.0 + 104.0 * p
+        let current = Int(round(rawValue))
         let formatted = String(format: "%03d", current)
-        let frac = (24.0 + 104.0 * p) - floor(24.0 + 104.0 * p)
+        let frac = rawValue - floor(rawValue)
 
         return HStack(spacing: 4) {
             Text("$")

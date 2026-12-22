@@ -199,11 +199,33 @@ public struct StaggerSpec: Codable, Sendable, Equatable {
         capStrategy: StaggerCapStrategy = .compress,
         overflow: String = "visibleOnly"
     ) {
-        self.stepMs = max(0, min(2000, stepMs))
-        self.maxTotalDelayMs = max(self.stepMs, min(4000, maxTotalDelayMs))
+        let safeStep = stepMs.isFinite ? max(0, min(2000, stepMs)) : 0
+        let safeMax = maxTotalDelayMs.isFinite ? max(safeStep, min(4000, maxTotalDelayMs)) : max(safeStep, 600)
+        self.stepMs = safeStep
+        self.maxTotalDelayMs = safeMax
         self.order = order
         self.capStrategy = capStrategy
         self.overflow = overflow
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case stepMs, maxTotalDelayMs, order, capStrategy, overflow
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let stepMs = try c.decodeIfPresent(Double.self, forKey: .stepMs) ?? 0
+        let maxTotalDelayMs = try c.decodeIfPresent(Double.self, forKey: .maxTotalDelayMs) ?? 600
+        let order = try c.decodeIfPresent(StaggerOrder.self, forKey: .order) ?? .reading
+        let capStrategy = try c.decodeIfPresent(StaggerCapStrategy.self, forKey: .capStrategy) ?? .compress
+        let overflow = try c.decodeIfPresent(String.self, forKey: .overflow) ?? "visibleOnly"
+        self.init(
+            stepMs: stepMs,
+            maxTotalDelayMs: maxTotalDelayMs,
+            order: order,
+            capStrategy: capStrategy,
+            overflow: overflow
+        )
     }
 
     /// Universal delay calculation for item `index` out of any `count` (`2...100+`).
@@ -296,7 +318,16 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
     ) {
         let resolvedSubject = subject ?? kind?.defaultSubject ?? .card
         let resolvedRole = role ?? kind?.defaultRole ?? .entrance
-        let resolvedStagger: StaggerSpec? = stagger ?? staggerMs.flatMap { $0 > 0 ? StaggerSpec(stepMs: $0) : nil }
+        let resolvedStagger: StaggerSpec? = stagger ?? staggerMs.flatMap { ($0.isFinite && $0 > 0) ? StaggerSpec(stepMs: $0) : nil }
+        let safeDuration = durationMs.isFinite ? max(40, min(6000, durationMs)) : 360
+        let safeOffset = offsetPx.isFinite ? max(0, min(400, offsetPx)) : 24
+        let safeFromOpacity = fromOpacity.isFinite ? max(0, min(1, fromOpacity)) : 0
+        let safeToOpacity = toOpacity.isFinite ? max(0, min(1, toOpacity)) : 1
+        let safeFromScale = fromScale.isFinite ? max(0.2, min(2.0, fromScale)) : 1
+        let safeToScale = toScale.isFinite ? max(0.2, min(2.0, toScale)) : 1
+        let safeBlur = blurPx.flatMap { ($0.isFinite && $0 > 0.05) ? min(40, $0) : nil }
+        let safeBezier = bezier.map(MotionPreset.sanitizeBezier)
+        let safeSpring = spring.map(MotionPreset.sanitizeSpring)
         let resolvedKind: MotionRecipeKind
         if let kind {
             resolvedKind = kind
@@ -308,7 +339,7 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
             resolvedKind = .sheet
         } else if resolvedStagger != nil {
             resolvedKind = .stagger
-        } else if abs(fromScale - toScale) > 0.01 && offsetPx < 1 {
+        } else if abs(safeFromScale - safeToScale) > 0.01 && safeOffset < 1 {
             resolvedKind = .pop
         } else {
             resolvedKind = .entrance
@@ -321,16 +352,16 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
         self.kind = resolvedKind
         self.direction = direction
         self.curveName = curveName
-        self.bezier = bezier
-        self.spring = spring
-        self.durationMs = max(40, min(6000, durationMs))
+        self.bezier = safeBezier
+        self.spring = safeSpring
+        self.durationMs = safeDuration
         self.stagger = resolvedStagger
-        self.offsetPx = max(0, min(400, offsetPx))
-        self.fromOpacity = max(0, min(1, fromOpacity))
-        self.toOpacity = max(0, min(1, toOpacity))
-        self.fromScale = max(0.2, min(2.0, fromScale))
-        self.toScale = max(0.2, min(2.0, toScale))
-        self.blurPx = blurPx.flatMap { $0 > 0.05 ? min(40, $0) : nil }
+        self.offsetPx = safeOffset
+        self.fromOpacity = safeFromOpacity
+        self.toOpacity = safeToOpacity
+        self.fromScale = safeFromScale
+        self.toScale = safeToScale
+        self.blurPx = safeBlur
         self.clippedMask = clippedMask
         self.notes = notes
         self.source = source
@@ -351,8 +382,34 @@ public struct MotionRecipe: Codable, Sendable, Equatable, Identifiable {
         let role = try c.decodeIfPresent(MotionRole.self, forKey: .role)
         let direction = try c.decodeIfPresent(MotionRecipeDirection.self, forKey: .direction) ?? .up
         let curveName = try c.decodeIfPresent(String.self, forKey: .curveName) ?? "Dease 2"
-        let bezier = try c.decodeIfPresent(BezierFit.self, forKey: .bezier)
-        let spring = try c.decodeIfPresent(SpringFit.self, forKey: .spring)
+        let decodedBezier: BezierFit?
+        if c.contains(.bezier) {
+            if let b = try? c.decodeIfPresent(BezierFit.self, forKey: .bezier) {
+                decodedBezier = MotionPreset.sanitizeBezier(b)
+            } else if let arr = try? c.decode([Double].self, forKey: .bezier), arr.count == 4 {
+                decodedBezier = MotionPreset.sanitizeBezier(
+                    BezierFit(x1: arr[0], y1: arr[1], x2: arr[2], y2: arr[3], rmse: 0, rSquared: 1)
+                )
+            } else {
+                decodedBezier = nil
+            }
+        } else {
+            decodedBezier = nil
+        }
+        let decodedSpring: SpringFit?
+        if c.contains(.spring) {
+            if let s = try? c.decodeIfPresent(SpringFit.self, forKey: .spring) {
+                decodedSpring = MotionPreset.sanitizeSpring(s)
+            } else {
+                decodedSpring = nil
+            }
+        } else {
+            decodedSpring = nil
+        }
+        let bezier = decodedBezier ?? (decodedSpring == nil
+            ? BezierFit(x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0, family: "Dease", rmse: 0, rSquared: 1.0)
+            : nil)
+        let spring = decodedSpring
         let durationMs = try c.decodeIfPresent(Double.self, forKey: .durationMs) ?? 360
         let stagger = try c.decodeIfPresent(StaggerSpec.self, forKey: .stagger)
         let legacyStaggerMs = try c.decodeIfPresent(Double.self, forKey: .staggerMs)

@@ -724,4 +724,169 @@ final class PresetEditorAndMCPTests: XCTestCase {
             }
         }
     }
+
+    func testMCPJsonIntHandlesBoundaryOverflowValuesWithoutTrapping() throws {
+        // 2^63 (9223372036854775808) previously passed `d <= Double(Int.max)` and trapped in `Int(d)`.
+        let posOverflow = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_takes","arguments":{"limit":9223372036854775808}}}"#
+        let posReply = try XCTUnwrap(server.handleMessageLine(posOverflow))
+        let posJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(posReply.utf8)) as? [String: Any])
+        let posResult = try XCTUnwrap(posJSON["result"] as? [String: Any])
+        XCTAssertEqual(posResult["isError"] as? Bool, true)
+
+        // -2^63 - 1 (-9223372036854775809) must never trap and must return a clean JSON-RPC result.
+        let negOverflow = #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_takes","arguments":{"limit":-9223372036854775809}}}"#
+        let negReply = try XCTUnwrap(server.handleMessageLine(negOverflow))
+        let negJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(negReply.utf8)) as? [String: Any])
+        let negResult = try XCTUnwrap(negJSON["result"] as? [String: Any])
+        XCTAssertNotNil(negResult["content"])
+
+        // 9.223372036854775808e18 passed to import_from_codebase maxResults must reject cleanly without trapping.
+        let escapedPath = directory.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let sciOverflow = #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"import_from_codebase","arguments":{"path":"\#(escapedPath)","dryRun":true,"maxResults":9.223372036854775808e18}}}"#
+        let sciReply = try XCTUnwrap(server.handleMessageLine(sciOverflow))
+        let sciJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(sciReply.utf8)) as? [String: Any])
+        let sciResult = try XCTUnwrap(sciJSON["result"] as? [String: Any])
+        XCTAssertEqual(sciResult["isError"] as? Bool, true)
+
+        // Valid Int.max still parses and clamps safely to 500.
+        let maxIntLine = #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_takes","arguments":{"limit":9223372036854775807}}}"#
+        let maxReply = try XCTUnwrap(server.handleMessageLine(maxIntLine))
+        let maxJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(maxReply.utf8)) as? [String: Any])
+        let maxResult = try XCTUnwrap(maxJSON["result"] as? [String: Any])
+        XCTAssertEqual(maxResult["isError"] as? Bool, false)
+    }
+
+    func testMalformedHandEditedRecipesJSONDoesNotCrash() throws {
+        let malformed = """
+        [
+          {
+            "id": "rcp_extreme_stagger",
+            "name": "Extreme Stagger",
+            "subject": "list",
+            "role": "entrance",
+            "direction": "up",
+            "curveName": "Custom",
+            "bezier": [5, 1e300, -3, 1],
+            "durationMs": 1e300,
+            "stagger": {
+              "stepMs": 1e300,
+              "maxTotalDelayMs": 1e300,
+              "order": "reading",
+              "capStrategy": "compress",
+              "overflow": "visibleOnly"
+            },
+            "offsetPx": 1e300,
+            "fromOpacity": -5,
+            "toOpacity": 99,
+            "fromScale": 1e300,
+            "toScale": -99,
+            "blurPx": 1e300,
+            "clippedMask": false
+          },
+          {
+            "id": "rcp_bad_spring_partial",
+            "name": "Bad Partial Spring",
+            "subject": "number",
+            "role": "transition",
+            "direction": "none",
+            "curveName": "Broken Spring",
+            "spring": {
+              "stiffness": -5,
+              "damping": 0,
+              "mass": 0
+            },
+            "durationMs": 1e300,
+            "offsetPx": 0,
+            "fromOpacity": 0,
+            "toOpacity": 1,
+            "fromScale": 1,
+            "toScale": 1,
+            "clippedMask": false
+          },
+          {
+            "id": "rcp_bad_bezier_and_spring_objects",
+            "name": "Bad Fit Objects",
+            "subject": "number",
+            "role": "entrance",
+            "direction": "up",
+            "curveName": "Wild",
+            "bezier": {
+              "x1": 5,
+              "y1": 1e300,
+              "x2": -3,
+              "y2": 1,
+              "family": "Bad",
+              "rmse": 0,
+              "rSquared": 1,
+              "css": "cubic-bezier(5, 1e300, -3, 1)"
+            },
+            "spring": {
+              "mass": 0,
+              "stiffness": -5,
+              "damping": 0,
+              "initialVelocity": 0,
+              "dampingRatio": 0,
+              "response": 0,
+              "bounce": 0,
+              "rmse": 0,
+              "rSquared": 1
+            },
+            "durationMs": -500,
+            "offsetPx": -100,
+            "fromOpacity": 0,
+            "toOpacity": 1,
+            "fromScale": 0,
+            "toScale": 100,
+            "clippedMask": false
+          }
+        ]
+        """
+        try Data(malformed.utf8).write(to: recipeStore.fileURL)
+
+        let recipes = recipeStore.allRecipes()
+        XCTAssertEqual(recipes.count, 3)
+
+        for recipe in recipes {
+            XCTAssertTrue((40.0...6000.0).contains(recipe.durationMs))
+            XCTAssertTrue((0.0...400.0).contains(recipe.offsetPx))
+            XCTAssertTrue((0.0...1.0).contains(recipe.fromOpacity))
+            XCTAssertTrue((0.0...1.0).contains(recipe.toOpacity))
+            XCTAssertTrue((0.2...2.0).contains(recipe.fromScale))
+            XCTAssertTrue((0.2...2.0).contains(recipe.toScale))
+            if let blur = recipe.blurPx {
+                XCTAssertTrue((0.0...40.0).contains(blur))
+            }
+            if let stagger = recipe.stagger {
+                XCTAssertTrue((0.0...2000.0).contains(stagger.stepMs))
+                XCTAssertTrue((stagger.stepMs...4000.0).contains(stagger.maxTotalDelayMs))
+            }
+            if let b = recipe.bezier {
+                XCTAssertTrue(BezierControlPoints(x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2).isValid)
+            }
+            if let s = recipe.spring {
+                XCTAssertTrue(SpringPhysics(s).isValid)
+            }
+
+            let badge = recipe.timingBadge
+            let ref = recipe.promptReference
+            let evalVal = recipe.evaluate(at: 0.5)
+            XCTAssertTrue(evalVal.isFinite)
+            XCTAssertFalse(badge.isEmpty)
+            XCTAssertFalse(ref.isEmpty)
+            XCTAssertFalse(badge.lowercased().contains("nan"))
+            XCTAssertFalse(ref.lowercased().contains("nan"))
+            XCTAssertFalse(recipe.compactAgentJSON().lowercased().contains("nan"))
+            XCTAssertFalse(recipe.cssSnippet().lowercased().contains("nan"))
+            XCTAssertFalse(recipe.framerMotionSnippet().lowercased().contains("nan"))
+            XCTAssertFalse(recipe.swiftUISnippet().lowercased().contains("nan"))
+            XCTAssertFalse(recipe.reanimatedSnippet().lowercased().contains("nan"))
+        }
+
+        // MCP list_recipes must succeed cleanly and return valid JSON with all 3 recipes
+        let listed = try XCTUnwrap(callJSON("list_recipes") as? [[String: Any]])
+        XCTAssertEqual(listed.count, 3)
+        XCTAssertTrue(listed.contains { ($0["id"] as? String) == "rcp_extreme_stagger" })
+        XCTAssertTrue(listed.contains { ($0["id"] as? String) == "rcp_bad_spring_partial" })
+        XCTAssertTrue(listed.contains { ($0["id"] as? String) == "rcp_bad_bezier_and_spring_objects" })
+    }
 }

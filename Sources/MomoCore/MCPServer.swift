@@ -36,7 +36,7 @@ public final class MCPServer: @unchecked Sendable {
     }
 
     private static let supportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
-    private static let serverVersion = "0.2.0"
+    private static let serverVersion = "0.2.1"
 
     /// Handle a single JSON-RPC request line (also directly unit-testable).
     public func handleMessageLine(_ line: String) -> String? {

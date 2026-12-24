@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="Momo"
 BUNDLE_ID="com.fieldsofland.momo"
-APP_VERSION="0.2.0"
+APP_VERSION="0.2.1"
 MIN_MACOS="14.0"
 
 SKIP_BUILD=0

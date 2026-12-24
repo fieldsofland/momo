@@ -21,17 +21,17 @@ Use your MacBook Force Touch trackpad to physically perform easing curves, sprin
 
 ### Install With the macOS Package Installer (`.pkg`)
 
-Download `Momo-0.2.0-arm64.pkg` from the [GitHub Releases](https://github.com/fieldsofland/motionpad/releases) page, or build a signed and notarized installer locally:
+Download `Momo-0.2.1-arm64.pkg` from the [GitHub Releases](https://github.com/fieldsofland/motionpad/releases) page, or build a signed and notarized installer locally:
 
 ```bash
 # Signed and notarized release package (requires a stored notarytool keychain profile)
 ./scripts/build-pkg.sh --notary-profile <keychain-profile>
 
-# Locally signed unnotarized package (outputs dist/Momo-0.2.0-arm64-unnotarized.pkg)
+# Locally signed unnotarized package (outputs dist/Momo-0.2.1-arm64-unnotarized.pkg)
 ./scripts/build-pkg.sh --skip-notarize
 ```
 
-`scripts/build-pkg.sh` builds a clean release binary, strips local debug paths, signs `Momo.app` with hardened runtime, and outputs `dist/Momo-0.2.0-arm64.pkg` (when notarized) installing `/Applications/Momo.app`, an optional `/usr/local/bin/momo` CLI symlink, and an optional Start at Login LaunchAgent.
+`scripts/build-pkg.sh` builds a clean release binary, strips local debug paths, signs `Momo.app` with hardened runtime, and outputs `dist/Momo-0.2.1-arm64.pkg` (when notarized) installing `/Applications/Momo.app`, an optional `/usr/local/bin/momo` CLI symlink, and an optional Start at Login LaunchAgent.
 
 ### Install Signed App Bundle From Source
 

@@ -672,11 +672,11 @@ final class PresetEditorAndMCPTests: XCTestCase {
     }
 
     func testMCPProtocolHardeningAndBooleanRejection() throws {
-        // Unsupported protocol version falls back to latest supported & reports 0.2.0
+        // Unsupported protocol version falls back to latest supported & reports 0.2.1
         let initResult = try request("initialize", ["protocolVersion": "1999-01-01"])
         XCTAssertEqual(initResult["protocolVersion"] as? String, "2025-06-18")
         let serverInfo = try XCTUnwrap(initResult["serverInfo"] as? [String: Any])
-        XCTAssertEqual(serverInfo["version"] as? String, "0.2.0")
+        XCTAssertEqual(serverInfo["version"] as? String, "0.2.1")
 
         // Supported version is echoed
         let initSupported = try request("initialize", ["protocolVersion": "2024-11-05"])

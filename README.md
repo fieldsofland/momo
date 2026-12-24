@@ -1,27 +1,72 @@
-# Momo
+<p align="center">
+  <img src="Assets/AppIcon-1024.png" width="84" height="84" alt="Momo App Icon" />
+</p>
 
-Native macOS trackpad motion capture HUD, curve refinement engine, motion recipe library, CLI, and local MCP server.
+<h1 align="center">Momo</h1>
 
-Use your MacBook Force Touch trackpad to physically perform easing curves, springs, bounces, 2D position paths, 2-finger pinch scale, midpoint-normalized rotation, and multi-finger choreography with smooth tangential curve refinement, contextual live visual specimens, personal presets, reusable motion recipes, and one-click clipboard or auto-paste delivery into your coding agent.
+<p align="center">
+  A native macOS translation layer between motion designers and AI coding agents.<br />
+  Perform easing curves, springs, bounces, and 2D paths directly on your MacBook Force Touch trackpad, or grab saved Curves and Motion recipes and drop them straight into your prompt or codebase.
+</p>
 
-## Features
-- **Corner Micro-Pill and Edge Snapping:** Sits `20 pt` from any screen corner or edge, follows the active display and Space, springs cleanly when dragged, and always blooms inward so it never clips off-screen.
-- **Six Hardware Finishes:** Chamfered anodized aluminum shell with fine metallic grain and recessed etched glass matching **Space Gray**, **Space Black**, **Midnight**, **Starlight**, and **Silver**, plus **Dynamic Black** (flat `#000000` OLED finish).
-- **Two-Page Curves and Motion Drawer:** Two-finger horizontal swipe (or Left/Right arrows) switches continuously between **Curves** (built-in and personal easing/spring presets in `~/.momo/presets.json`) and **Motion** (reusable choreography recipes in `~/.momo/recipes.json` with a live programmatic hover preview across 19 animatable UI elements).
-- **Magic Morph and Contextual Specimens:** Raw hand-drawn gestures visibly morph into smooth tangential curves or silky 2D paths before blooming into a matching visual specimen (floating modal for position paths, sliding card for easing, sheet for springs, dropping card for bounces, rotating dial for rotation, scaling frame for scale, stacked cards for multi-finger stagger).
-- **Easing and Spring Curve Editor:** Press `+` on the **Curves** page (or the pencil icon on any custom preset) to drag Bezier handles, scrub exact numeric fields, tune spring physics, and preview motion live. Paste a `cubic-bezier(...)` into any field to load it.
-- **Motion Recipe Editor:** Press `+` on the **Motion** page (or edit any recipe) to configure element type, role, curve, direction, mask clipping, duration, count-agnostic stagger step, offset, and blur with a live 60fps preview.
-- **Copy Only Default and Six Output Formats:** Defaults to **Copy Only** with optional **Auto-Paste** in Settings, and supports six formats: **Prompt Chip**, **CSS**, **SwiftUI**, **Framer**, **Reanimated**, and **JSON**. Prompt chips copy a concise single-line reference such as `Ease Out (0.22, 1.00, 0.36, 1.00 / 320ms / mo_xxxxxx)` (or `Silk In-Out (0.45, 0.00, 0.55, 1.00)` for duration-free curves) alongside rich HTML/RTF pills while saving complete timing, keyframe, and 2D trajectory JSON locally for MCP agents.
-- **Automatic Codebase Importer:** Scan any repository or folder for CSS, JS/TS, SwiftUI, Framer, Reanimated, and token files via `momo import`, Settings **Import Repo**, or the `import_from_codebase` MCP tool.
-- **Local MCP Server (11 Tools):** Exposes `record_motion`, `list_takes`, `get_take`, `analyze_motion`, `list_presets`, `add_preset`, `delete_preset`, `list_recipes`, `add_recipe`, `delete_recipe`, and `import_from_codebase` over stdio.
+<p align="center">
+  <a href="https://github.com/fieldsofland/motionpad/releases/download/v0.2.1/Momo-0.2.1-arm64.pkg"><strong>Download Momo 0.2.1 (.pkg)</strong></a>
+  &nbsp;&nbsp;/&nbsp;&nbsp;
+  <a href="#how-momo-works">How It Works</a>
+  &nbsp;&nbsp;/&nbsp;&nbsp;
+  <a href="#local-mcp-server">MCP Setup</a>
+  &nbsp;&nbsp;/&nbsp;&nbsp;
+  <a href="#cli-reference">CLI</a>
+</p>
 
-## Installation and Quick Start
+<p align="center">
+  <img src="Assets/momo-hero.png" width="100%" alt="Momo Curves drawer, trackpad motion capture, and Motion recipes drawer" />
+</p>
 
-**Requirements:** Apple Silicon (`arm64`), macOS 14.0 or later.
+## Why Momo Exists
 
-### Install With the macOS Package Installer (`.pkg`)
+Describing how an animation should feel in text is slow and imprecise. Asking an agent for "a snappy ease-out that settles quickly" or "a spring with slight overshoot" usually takes five rounds of tweaking numbers by hand.
 
-Download `Momo-0.2.1-arm64.pkg` from the [GitHub Releases](https://github.com/fieldsofland/motionpad/releases) page, or build a signed and notarized installer locally:
+Momo turns your MacBook trackpad into a physical motion input device. Hold one shortcut, move your finger the way you want the element to move, and Momo fits the raw touch timing into real easing curves, spring physics, bounce falloffs, 2D trajectories, pinch scales, rotations, or multi-finger staggers. One keypress copies a compact reference (or exact CSS, SwiftUI, Framer Motion, Reanimated, or JSON) straight to your clipboard, while saving the full motion data locally so your coding agent can inspect it over MCP.
+
+## How Momo Works
+
+1. **Perform a Gesture or Pick a Preset:** Hold `Control + ~` (`⌃~`) anywhere on macOS to lock the cursor and perform a motion on your Force Touch trackpad, or tap `Control + ~` to open your two-page **Curves** and **Motion** library.
+2. **Refine and Preview:** Raw gestures morph into smooth tangential curves or 2D paths and play back inside a matching visual specimen (sliding card, rising sheet, dropping bounce, floating modal, rotating dial, scaling frame, or staggered rows). Open the built-in curve or recipe editor to drag Bezier handles, scrub exact numeric values, or paste any `cubic-bezier(...)` string.
+3. **Send Straight to Your Agent or Code:** Press `Return` or click any curve or motion recipe to copy a single-line prompt chip such as `In Snappy (0.14, 0.85, 0.28, 1.00)` or `Ease Out (0.22, 1.00, 0.36, 1.00 / 320ms / mo_xxxxxx)` (or switch output formats in Settings for raw CSS, SwiftUI, Framer Motion, Reanimated, or JSON).
+
+## Core Capabilities
+
+- **Corner Micro-Pill and Edge Snapping:** Sits `20 pt` from any screen corner or edge, follows your active display and Space, springs smoothly when dragged, and always opens inward so it never clips off-screen.
+- **Six Hardware Finishes:** Chamfered anodized aluminum with micro-bead grain and recessed etched glass in **Space Black**, **Space Gray**, **Midnight**, **Starlight**, and **Silver**, plus **Dynamic Black** (flat `#000000` OLED).
+- **Two-Page Curves and Motion Drawer:** Two-finger horizontal swipe (or Left/Right arrows) moves continuously between **Curves** (personal easing and spring presets in `~/.momo/presets.json`) and **Motion** (reusable choreography recipes in `~/.momo/recipes.json` with live hover previews across 19 animatable UI elements).
+- **Curve and Motion Editors:** Drag Bezier handles (hold `Shift` to snap), scrub numeric inputs like Figma, tune spring physics, or configure element type, role, direction, mask clipping, duration, offset, blur, and count-agnostic stagger steps.
+- **Automatic Codebase Importer:** Point Momo at any repository via Settings **Import Repo**, `momo import`, or MCP `import_from_codebase` to automatically pull existing CSS, JS/TS, SwiftUI, Framer, Reanimated, and design-token curves and springs into your library.
+- **Copy Only Default and Six Formats:** Defaults to **Copy Only** with optional **Auto-Paste** in Settings, outputting **Prompt Chip**, **CSS**, **SwiftUI**, **Framer**, **Reanimated**, or **JSON**.
+
+## Installation
+
+**Requirements:** Apple Silicon (`arm64`), macOS 14.0 or later, MacBook Force Touch trackpad (or external Magic Trackpad).
+
+### Download the Notarized macOS Installer (`.pkg`)
+
+Download [Momo-0.2.1-arm64.pkg](https://github.com/fieldsofland/motionpad/releases/download/v0.2.1/Momo-0.2.1-arm64.pkg) from [GitHub Releases](https://github.com/fieldsofland/motionpad/releases) and double-click to install:
+
+- `/Applications/Momo.app` (signed, hardened runtime, Apple-notarized and stapled)
+- `/usr/local/bin/momo` CLI symlink (optional, enabled by default)
+- Start at Login LaunchAgent in `/Library/LaunchAgents/com.fieldsofland.momo.plist` (optional, enabled by default)
+
+On first launch, click **Grant** in Momo Settings (or open *System Settings > Privacy & Security > Accessibility*) so Momo can listen for global hotkeys and lock the pointer while you draw.
+
+### Install From Source
+
+```bash
+./scripts/install.sh
+```
+
+`scripts/install.sh` builds the release binary, signs `/Applications/Momo.app`, symlinks `~/.local/bin/momo`, installs a per-user LaunchAgent logging to `~/Library/Logs/Momo.log`, and launches Momo in standby mode. Pass `--skip-build`, `--no-launch`, or `--no-login-item` to customize. (If `/Applications/Momo.app` was previously installed by the `.pkg` as `root`, remove it with `sudo rm -rf /Applications/Momo.app` first.)
+
+To build a signed and notarized `.pkg` locally:
 
 ```bash
 # Signed and notarized release package (requires a stored notarytool keychain profile)
@@ -31,38 +76,48 @@ Download `Momo-0.2.1-arm64.pkg` from the [GitHub Releases](https://github.com/fi
 ./scripts/build-pkg.sh --skip-notarize
 ```
 
-`scripts/build-pkg.sh` builds a clean release binary, strips local debug paths, signs `Momo.app` with hardened runtime, and outputs `dist/Momo-0.2.1-arm64.pkg` (when notarized) installing `/Applications/Momo.app`, an optional `/usr/local/bin/momo` CLI symlink, and an optional Start at Login LaunchAgent.
-
-### Install Signed App Bundle From Source
-
-```bash
-./scripts/install.sh
-```
-
-`scripts/install.sh` builds the release binary, packages and signs `/Applications/Momo.app`, symlinks `~/.local/bin/momo`, installs a per-user LaunchAgent logging to `~/Library/Logs/Momo.log`, and launches Momo in standby mode. Pass `--skip-build`, `--no-launch`, or `--no-login-item` to customize. (If `/Applications/Momo.app` was previously installed by the `.pkg` as `root`, remove it with `sudo rm -rf /Applications/Momo.app` before switching to a source install.)
-
-To regenerate `Assets/AppIcon.icns` and `Assets/AppIcon-1024.png` from the Starlight Kinetic Cut vector spec:
+To regenerate `Assets/AppIcon.icns` and `Assets/AppIcon-1024.png` from the Starlight Kinetic Cut vector generator:
 
 ```bash
 swift scripts/generate-app-icon.swift
 ```
 
-### Run Directly From Source
+## Controls
 
-```bash
-swift build -c release
-./.build/release/momo
+| Shortcut | Action |
+| --- | --- |
+| **Hold `Control + ~` (`⌃~`)** | Push-to-Talk trackpad capture (release to refine and review) |
+| **Tap `Control + ~`** | Toggle the **Curves and Motion** drawer |
+| **`Trigger + Space`** | Hands-Free Lock for two-hand or multi-finger capture |
+| **`Space`** | Redo capture with a brief 3-2-1 countdown |
+| **`Return`** | Copy or send the current take from Review (or finish an active capture) |
+| **`Escape`** | Immediate fail-safe pointer unlock and collapse |
+
+Trigger choices (`Control + ~`, `Left Control`, `Left Option`, `Hold ~`), delivery mode, copy format, finish, and Accessibility status are configurable in **Settings**.
+
+## Local MCP Server
+
+Momo ships with a local stdio MCP server (`momo mcp`) exposing 11 tools:
+
+- **Capture and Takes:** `record_motion`, `list_takes`, `get_take`, `analyze_motion`
+- **Curve Presets:** `list_presets`, `add_preset`, `delete_preset`
+- **Motion Recipes:** `list_recipes`, `add_recipe`, `delete_recipe`
+- **Codebase Discovery:** `import_from_codebase`
+
+Add Momo to any MCP-compatible coding agent (Claude Code, Codex, Cursor, T3 Code):
+
+```json
+{
+  "mcpServers": {
+    "momo": {
+      "command": "/Applications/Momo.app/Contents/MacOS/momo",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
-### Controls
-- **Hold `Control + ~` (`⌃~`):** Left-hand Push-to-Talk capture (right hand glides naturally on the trackpad). Release to refine and review.
-- **Tap `Control + ~`:** Toggles the **Curves and Motion** drawer. Click any curve or motion recipe to copy or paste it immediately.
-- **`Trigger + Space`:** Hands-Free Lock for independent two-hand multi-finger animation.
-- **`Space`:** Redo with a brief 3-2-1 countdown from Review or the drawer.
-- **`Return`:** Copy/send the current take from Review (or finish an active capture).
-- **`Escape`:** Immediate fail-safe pointer unlock and collapse.
-
-Trigger choices (`Control + ~`, `Left Control`, `Left Option`, `Hold ~`), delivery mode, copy format, finish, and Accessibility permission status are configurable in **Settings**.
+Any curves or recipes added through MCP sync into `~/.momo/` and appear live inside the running HUD immediately.
 
 ## CLI Reference
 
@@ -93,22 +148,11 @@ momo snapshot-ui [--out ./ui-snapshots] [--dataset ./dataset]
 momo mcp
 ```
 
-## Importing Curves From a Codebase
-
-You can import motion tokens automatically with `momo import /path/to/repo` (or Settings **Import Repo**, or the `import_from_codebase` MCP tool), or let any MCP agent add individual easings, springs, and motion recipes via `add_preset` and `add_recipe`. Changes appear in the running HUD right away. Saving again with the same name or `id` updates the item.
-
-```json
-{ "name": "Sheet Out", "cubicBezier": "cubic-bezier(0.22, 1, 0.36, 1)", "durationMs": 320 }
-{ "name": "Modal Spring", "stiffness": 320, "damping": 26, "mass": 1 }
-{ "name": "Drawer Spring", "response": 0.35, "dampingFraction": 0.85 }
-{ "name": "Playful Spring", "duration": 0.5, "bounce": 0.3 }
-```
-
-See [DESIGN.md](DESIGN.md) for Momo's animation and interaction philosophy.
+See [DESIGN.md](DESIGN.md) for Momo's motion language and interaction philosophy.
 
 ## Uninstall
 
-To completely remove Momo installed via the `.pkg` installer or `scripts/install.sh`:
+To remove Momo installed via the `.pkg` installer or `scripts/install.sh`:
 
 ```bash
 launchctl bootout "gui/$(id -u)/com.fieldsofland.momo" 2>/dev/null || true
@@ -125,4 +169,4 @@ sudo pkgutil --forget com.fieldsofland.momo.cli 2>/dev/null || true
 sudo pkgutil --forget com.fieldsofland.momo.launchagent 2>/dev/null || true
 ```
 
-Your personal curves, recipes, and takes remain untouched in `~/.momo/` unless you remove that folder manually.
+Your personal curves, recipes, and takes remain safely in `~/.momo/` unless you remove that folder manually.

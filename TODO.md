@@ -21,4 +21,4 @@
 ## Future Ideas
 - [ ] **Inline Motion Chip Rendering:** Custom composer/thread inline pill renderer for coding agent UIs that recognizes Momo tokens (for example `In Instant (0.09, 0.70, 0.33, 1.00 / 250ms)` or `mo_xxxxxx`) and renders an interactive pill with a hover curve preview.
 - [ ] Optional macOS Menu Bar status item using the monochrome Orbit template mark (for quick quit, settings, or launch-at-login toggle).
-- [ ] Rename GitHub repository from `fieldsofland/motionpad` to `fieldsofland/momo`.
+- [x] Rename GitHub repository from `fieldsofland/motionpad` to `fieldsofland/momo`.

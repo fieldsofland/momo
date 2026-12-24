@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/fieldsofland/motionpad/releases/download/v0.2.1/Momo-0.2.1-arm64.pkg"><strong>Download Momo 0.2.1 (.pkg)</strong></a>
+  <a href="https://github.com/fieldsofland/momo/releases/download/v0.2.1/Momo-0.2.1-arm64.pkg"><strong>Download Momo 0.2.1 (.pkg)</strong></a>
   &nbsp;&nbsp;/&nbsp;&nbsp;
   <a href="#how-momo-works">How It Works</a>
   &nbsp;&nbsp;/&nbsp;&nbsp;
@@ -50,7 +50,7 @@ Momo turns your MacBook trackpad into a physical motion input device. Hold one s
 
 ### Download the Notarized macOS Installer (`.pkg`)
 
-Download [Momo-0.2.1-arm64.pkg](https://github.com/fieldsofland/motionpad/releases/download/v0.2.1/Momo-0.2.1-arm64.pkg) from [GitHub Releases](https://github.com/fieldsofland/motionpad/releases) and double-click to install:
+Download [Momo-0.2.1-arm64.pkg](https://github.com/fieldsofland/momo/releases/download/v0.2.1/Momo-0.2.1-arm64.pkg) from [GitHub Releases](https://github.com/fieldsofland/momo/releases) and double-click to install:
 
 - `/Applications/Momo.app` (signed, hardened runtime, Apple-notarized and stapled)
 - `/usr/local/bin/momo` CLI symlink (optional, enabled by default)

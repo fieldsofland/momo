@@ -582,7 +582,7 @@ else
   FINAL_NAME="Momo-${APP_VERSION}-${ARCH_LABEL}.pkg"
 fi
 PKG_OUT="${OUT_DIR}/${FINAL_NAME}"
-PKG_STAGING="${OUT_DIR}/.${FINAL_NAME}.staging.$$"
+PKG_STAGING="${OUT_DIR}/.staging-$$-${FINAL_NAME}"
 rm -f "$PKG_STAGING"
 
 if [[ "$UNSIGNED" -eq 0 ]]; then
